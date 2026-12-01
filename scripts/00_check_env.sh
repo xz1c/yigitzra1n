@@ -209,7 +209,15 @@ check_device_cpid() {
   pwnd="$(printf '%s\n' "$info" | awk -F': ' '/^PWND:/ {print $2}' | tr -d '\r')"
   ecid="$(printf '%s\n' "$info" | awk -F': ' '/^ECID:/ {print $2}' | tr -d '\r')"
 
-  echo "[*] Detected device: MODE=${mode:-unknown} CPID=${cpid:-unknown} BDID=${bdid:-unknown} PWND=${pwnd:-none}"
+  local ecid_dec=""
+  if [[ -n "$ecid" ]]; then
+    ecid_dec="$(python3 -c 'import sys; s=sys.argv[1].strip(); print(int(s, 16) if s.lower().startswith("0x") else int(s))' "$ecid" 2>/dev/null || true)"
+  fi
+  if [[ -n "$ecid_dec" ]]; then
+    export YIGITZRA1N_DEVICE_ECID_DEC="$ecid_dec"
+  fi
+
+  echo "[*] Detected device: MODE=${mode:-unknown} CPID=${cpid:-unknown} BDID=${bdid:-unknown} ECID=${ecid_dec:-${ecid:-unknown}} PWND=${pwnd:-none}"
 
   if [[ "$cpid" == "0x8003" || "$cpid" == "0x8000" ]]; then
     if [[ -n "$bdid" && "$bdid" != "0x04" ]]; then
@@ -228,7 +236,7 @@ check_device_cpid() {
           echo "[STOP] iPhone SE (1st gen / CPID $cpid / BDID 0x02 / N69AP-N69uAP) detected — NOT supported!" >&2
           echo "       This release only supports the 4.7-inch iPhone 6s (BDID 0x04)." >&2
           if declare -F telemetry_send >/dev/null 2>&1; then
-            telemetry_send "security_block" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-BDID_CHECK}" "00_check_env.sh" "$LINENO" 2 "bdid_0x02_se1_blocked" "iPhone SE 1st gen (BDID 0x02 / $cpid) blocked"
+            telemetry_send "security_block" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-BDID_CHECK}" "00_check_env.sh" "$LINENO" 2 "bdid_0x02_unsupported" "iPhone SE 1st gen (BDID 0x02 / $cpid) blocked"
             telemetry_mark_reported
           fi
           return 2
@@ -271,7 +279,7 @@ check_device_cpid() {
       echo "[WARN] Unexpected CPID (${cpid:-unknown}) — continuing only because --force was passed." >&2
       return 0
     fi
-    echo "[STOP] Unsupported device CPID: ${cpid:-unknown} (expected iPhone 6s TSMC 0x8003)." >&2
+    echo "[STOP] Unsupported device CPID: ${cpid:-unknown} (expected iPhone 6s A9: 0x8003 or 0x8000)." >&2
     if declare -F telemetry_send >/dev/null 2>&1; then
       telemetry_send "security_block" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-CPID_CHECK}" "00_check_env.sh" "$LINENO" 2 "cpid_unsupported_blocked" "Unsupported CPID ${cpid:-unknown}"
       telemetry_mark_reported

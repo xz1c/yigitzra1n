@@ -35,7 +35,7 @@ static volatile sig_atomic_t g_stop = 0;
 static void on_sig(int s) { (void)s; g_stop = 1; }
 
 static void diag_log(const char *msg) {
-    FILE *f = fopen("/var/tmp/sn2400_v6.log", "a");
+    FILE *f = fopen("/var/tmp/sn2400.log", "a");
     if (!f) return;
     fprintf(f, "[%ld] %s\n", (long)time(NULL), msg);
     fclose(f);
@@ -224,6 +224,22 @@ static int w8(io_connect_t tc, uint8_t reg, uint8_t val) {
     return p_st(tc, 0, b, 2, NULL, NULL);
 }
 
+static int read_sn2400_vbus_mv(io_connect_t tc, int *out_mv) {
+
+    if (w8(tc, 0x11, 0x10u) != 0) return -1;
+    for (int i = 0; i < 6; i++) {
+        usleep(5000);
+        uint8_t ctl = 0;
+        if (r8(tc, 0x11, &ctl) == 0 && (ctl & 0x10u) == 0) {
+            uint8_t raw = 0;
+            if (r8(tc, 0x12, &raw) != 0) return -1;
+            *out_mv = (int)raw * 25;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static int r16(io_connect_t c, uint16_t reg, uint8_t *out) {
     uint8_t a[2] = {(uint8_t)(reg >> 8), (uint8_t)(reg & 0xff)};
     if (p_st(c, 0, a, 2, NULL, NULL) != 0) return -1;
@@ -270,6 +286,27 @@ static void ensure_d2255_rails(void) {
         p_close(c);
     }
     p_rel(pmu);
+}
+
+static void ensure_rootdomain_nosleep(int *done_flag) {
+    if (*done_flag || !p_get || !p_match || !p_setprops || !p_rel) return;
+    io_service_t pmrd = p_get(0, p_match("IOPMrootDomain"));
+    if (!pmrd) return;
+
+    CFMutableDictionaryRef dict = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (dict) {
+        CFDictionarySetValue(dict, CFSTR("SleepDisabled"), kCFBooleanTrue);
+        CFDictionarySetValue(dict, CFSTR("Standby Enabled"), kCFBooleanFalse);
+        CFDictionarySetValue(dict, CFSTR("AutoPowerOff Enabled"), kCFBooleanFalse);
+        kern_return_t rc = p_setprops(pmrd, dict);
+        CFRelease(dict);
+        char buf[96];
+        snprintf(buf, sizeof(buf), "IOPMrootDomain SleepDisabled rc=0x%x", rc);
+        diag_log(buf);
+        if (rc == 0) *done_flag = 1;
+    }
+    p_rel(pmrd);
 }
 
 static void ensure_sleep_assertions(IOPMAssertionID *id_idle, IOPMAssertionID *id_sys) {
@@ -359,19 +396,40 @@ static void push_pmu_props(int ext_connected, int inst_ma, const bq_t *bq) {
     io_service_t chg = p_get(0, p_match("AppleARMPMUCharger"));
     if (!chg) return;
 
+    int is_charging = (ext_connected && inst_ma > 0 && (!bq || !bq->ok || bq->soc < 100));
+    int time_rem = 0;
+    if (bq && bq->ok && is_charging && inst_ma > 20 && bq->fcc_mah > bq->rem_mah) {
+        time_rem = ((bq->fcc_mah - bq->rem_mah) * 60) / inst_ma;
+    } else if (bq && bq->ok && !ext_connected && inst_ma < -20 && bq->rem_mah > 0) {
+        time_rem = (bq->rem_mah * 60) / (-inst_ma);
+    }
+
     CFMutableDictionaryRef dict = CFDictionaryCreateMutable(
         kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     if (dict) {
         CFDictionarySetValue(dict, CFSTR("ExternalConnected"),
                              ext_connected ? kCFBooleanTrue : kCFBooleanFalse);
+        CFDictionarySetValue(dict, CFSTR("ExternalChargeCapable"),
+                             ext_connected ? kCFBooleanTrue : kCFBooleanFalse);
+        CFDictionarySetValue(dict, CFSTR("IsCharging"),
+                             is_charging ? kCFBooleanTrue : kCFBooleanFalse);
+        add_i32(dict, CFSTR("Amperage"), inst_ma);
         add_i32(dict, CFSTR("InstantAmperage"), inst_ma);
+        add_i32(dict, CFSTR("TimeRemaining"), time_rem);
         if (bq && bq->ok) {
-            add_i32(dict, CFSTR("CurrentCapacity"), bq->soc);
-            add_i32(dict, CFSTR("MaxCapacity"), 100);
+            int fcc = bq->fcc_mah > 0 ? bq->fcc_mah : 1715;
+            int rem = bq->rem_mah;
+            if (rem <= 0 && bq->soc > 0) rem = (fcc * bq->soc) / 100;
+            if (rem < 0) rem = 0;
+            if (rem > fcc) rem = fcc;
+
+            add_i32(dict, CFSTR("CurrentCapacity"), rem);
+            add_i32(dict, CFSTR("MaxCapacity"), fcc);
             add_i32(dict, CFSTR("Voltage"), bq->volt_mv);
             add_i32(dict, CFSTR("Temperature"), bq->temp_01k);
-            add_i32(dict, CFSTR("AppleRawCurrentCapacity"), bq->rem_mah);
-            add_i32(dict, CFSTR("AppleRawMaxCapacity"), bq->fcc_mah > 0 ? bq->fcc_mah : 1715);
+            add_i32(dict, CFSTR("AppleRawCurrentCapacity"), rem);
+            add_i32(dict, CFSTR("AppleRawMaxCapacity"), fcc);
+            add_i32(dict, CFSTR("NominalChargeCapacity"), fcc);
             add_i32(dict, CFSTR("BatteryInstalled"), 1);
             CFDictionarySetValue(dict, CFSTR("FullyCharged"),
                                  (bq->soc >= 100) ? kCFBooleanTrue : kCFBooleanFalse);
@@ -382,9 +440,13 @@ static void push_pmu_props(int ext_connected, int inst_ma, const bq_t *bq) {
     p_rel(chg);
 }
 
-static void apply_charge_cycle(io_connect_t tc, int max_ma, bq_t *last_bq, int do_bq_sample) {
+static void apply_charge_cycle(io_connect_t tc, int max_ma, int *eff_ma, int *good_vbus_cnt,
+                               int vbus_mv, bq_t *last_bq, int do_bq_sample) {
     if (do_bq_sample) {
-        hdq_to_bmu(tc);
+        uint8_t r1d = 0;
+        if (r8(tc, 0x1d, &r1d) != 0 || (r1d & 0x16u) != 0x06u) {
+            hdq_to_bmu(tc);
+        }
         bq_t cur = read_bq();
         if (cur.ok) *last_bq = cur;
     }
@@ -396,7 +458,30 @@ static void apply_charge_cycle(io_connect_t tc, int max_ma, bq_t *last_bq, int d
         if (vreg_mv > 4380u) vreg_ok = 0;
     }
 
-    int target_ma = max_ma;
+    if (vbus_mv > 0) {
+        int prev = *eff_ma;
+        if (vbus_mv < 4450) {
+            *good_vbus_cnt = 0;
+            if (*eff_ma > 1000) *eff_ma = 1000;
+            else if (*eff_ma > 500) *eff_ma = 500;
+        } else if (vbus_mv >= 4700 && *eff_ma < max_ma) {
+            (*good_vbus_cnt)++;
+            if (*good_vbus_cnt >= 2) {
+                *good_vbus_cnt = 0;
+                if (*eff_ma < 1000) *eff_ma = (max_ma < 1000) ? max_ma : 1000;
+                else *eff_ma = max_ma;
+            }
+        } else {
+            *good_vbus_cnt = 0;
+        }
+        if (*eff_ma != prev) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "VBUS=%dmV adaptive current limit %d -> %d mA", vbus_mv, prev, *eff_ma);
+            diag_log(msg);
+        }
+    }
+
+    int target_ma = *eff_ma;
     int allow_charge = vreg_ok;
     if (last_bq->ok) {
         double temp_c = (last_bq->temp_01k - 2731.5) / 10.0;
@@ -408,15 +493,18 @@ static void apply_charge_cycle(io_connect_t tc, int max_ma, bq_t *last_bq, int d
     }
 
     if (allow_charge) {
+        if (target_ma < 500) target_ma = 500;
+        if (target_ma > 2000) target_ma = 2000;
         uint8_t ichg = (uint8_t)(target_ma / 10);
         uint8_t iin  = (uint8_t)((target_ma - 90) / 10);
+
+        w8(tc, 0x1d, 0x00);
         w8(tc, 0x01, 0xff);
         w8(tc, 0x02, 0xff);
         w8(tc, 0x03, 0xff);
         w8(tc, 0x10, 0x04);
         w8(tc, 0x0d, ichg);
         w8(tc, 0x09, iin);
-        w8(tc, 0x1d, 0x00);
 
         int rep_ma = (last_bq->ok && last_bq->avg_ma > 0) ? last_bq->avg_ma : target_ma;
         push_pmu_props(1, rep_ma, last_bq);
@@ -428,17 +516,29 @@ static void apply_charge_cycle(io_connect_t tc, int max_ma, bq_t *last_bq, int d
 }
 
 int main(int argc, char **argv) {
-    int max_ma = 1000;
+    int max_ma = 1500;
+    int aop_clock_only = 0;
     if (argc >= 2) {
-        int req = atoi(argv[1]);
-        if (req == 500 || req == 1000) max_ma = req;
+        if (strcmp(argv[1], "--aop-clock-only") == 0) {
+
+            if (access("/usr/local/share/yigitzra1n/.charger_full_1000", F_OK) == 0) {
+                aop_clock_only = 0;
+                max_ma = 1500;
+            } else {
+                aop_clock_only = 1;
+            }
+        } else {
+            int req = atoi(argv[1]);
+            if (req >= 500 && req <= 2000) max_ma = req;
+        }
     }
 
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
 
     restore_boot_clock();
-    diag_log("sn2400_charger_daemon v6 starting");
+    diag_log(aop_clock_only ? "sn2400_charger_daemon v9 starting (aop-clock-only real-SEP mode)"
+                            : "sn2400_charger_daemon v9 starting");
 
     void *ik = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
     if (!ik) return 1;
@@ -454,10 +554,49 @@ int main(int argc, char **argv) {
     p_pm_create  = dlsym(ik, "IOPMAssertionCreateWithName");
     p_pm_release = dlsym(ik, "IOPMAssertionRelease");
 
+    if (aop_clock_only) {
+        ensure_d2255_rails();
+        int aop_ready = ensure_aop_firmware();
+        int pmrd_done = 0;
+        IOPMAssertionID id_idle = 0, id_sys = 0;
+        ensure_rootdomain_nosleep(&pmrd_done);
+        ensure_sleep_assertions(&id_idle, &id_sys);
+        int tick = 0;
+        while (!g_stop) {
+            if (!pmrd_done && (tick % 2) == 0) {
+                ensure_rootdomain_nosleep(&pmrd_done);
+            }
+            if ((id_idle == 0 || id_sys == 0) && (tick % 2) == 0) {
+                ensure_sleep_assertions(&id_idle, &id_sys);
+            }
+            if (!aop_ready && (tick % 5) == 0) {
+                ensure_d2255_rails();
+                aop_ready = ensure_aop_firmware();
+            }
+            time_t now = time(NULL);
+            if (now >= CLOCK_MIN_VALID) {
+                long diff = (long)(now - g_last_clock_saved);
+                if (g_last_clock_saved == 0 || diff >= 60 || diff <= -120) {
+                    save_clock(now);
+                }
+            }
+            tick++;
+            sleep(5);
+        }
+        save_clock(time(NULL));
+        if (p_pm_release) {
+            if (id_idle) p_pm_release(id_idle);
+            if (id_sys) p_pm_release(id_sys);
+        }
+        return 0;
+    }
+
     ensure_d2255_rails();
     int aop_ready = ensure_aop_firmware();
 
+    int pmrd_done = 0;
     IOPMAssertionID id_idle = 0, id_sys = 0;
+    ensure_rootdomain_nosleep(&pmrd_done);
     ensure_sleep_assertions(&id_idle, &id_sys);
 
     io_connect_t tc = 0;
@@ -468,6 +607,7 @@ int main(int argc, char **argv) {
             p_rel(tig);
         }
         if (!tc) {
+            ensure_rootdomain_nosleep(&pmrd_done);
             ensure_sleep_assertions(&id_idle, &id_sys);
             if (!aop_ready) aop_ready = ensure_aop_firmware();
             sleep(1);
@@ -478,10 +618,16 @@ int main(int argc, char **argv) {
     int sec = 0;
     int last_ext = -1;
     int last_bq_sec = -100;
+    int last_push_sec = -100;
+    int eff_ma = max_ma;
+    int good_vbus_cnt = 0;
     bq_t last_bq;
     memset(&last_bq, 0, sizeof(last_bq));
 
     while (!g_stop) {
+        if (!pmrd_done && (sec % 2) == 0) {
+            ensure_rootdomain_nosleep(&pmrd_done);
+        }
         if ((id_idle == 0 || id_sys == 0) && (sec % 2) == 0) {
             ensure_sleep_assertions(&id_idle, &id_sys);
         }
@@ -490,14 +636,29 @@ int main(int argc, char **argv) {
             aop_ready = ensure_aop_firmware();
         }
 
-        uint8_t r06 = 0, r07 = 0;
-        int ok6 = (r8(tc, 0x06, &r06) == 0);
+        uint8_t r07 = 0;
         int ok7 = (r8(tc, 0x07, &r07) == 0);
-        int vbus = (ok6 && ((r06 & 0x04u) != 0)) || (ok7 && ((r07 & 0x20u) != 0));
+
+        int vbus = (ok7 && ((r07 & 0x20u) != 0));
+        int vbus_mv = 0;
+        if (read_sn2400_vbus_mv(tc, &vbus_mv) == 0) {
+            if (vbus_mv >= 3800) {
+                vbus = 1;
+            } else if (vbus_mv < 3200) {
+                vbus = 0;
+            }
+        }
         int edge = (vbus != last_ext);
 
         if (!vbus) {
-            if (edge || (sec - last_bq_sec) >= 10 || !last_bq.ok) {
+            eff_ma = max_ma;
+            good_vbus_cnt = 0;
+            if (edge) {
+
+                push_pmu_props(0, last_bq.ok && last_bq.avg_ma < 0 ? last_bq.avg_ma : -150, &last_bq);
+                last_push_sec = sec;
+            }
+            if (edge || (sec - last_bq_sec) >= 8 || !last_bq.ok) {
                 uint8_t r1d = 0;
                 if (r8(tc, 0x1d, &r1d) == 0 && (r1d & 0x06u) != 0x06u) {
                     hdq_to_bmu(tc);
@@ -508,14 +669,31 @@ int main(int argc, char **argv) {
                     last_bq_sec = sec;
                 }
                 push_pmu_props(0, last_bq.ok ? last_bq.avg_ma : -150, &last_bq);
+                last_push_sec = sec;
                 last_ext = 0;
+            } else if ((sec - last_push_sec) >= 5) {
+                push_pmu_props(0, last_bq.ok ? last_bq.avg_ma : -150, &last_bq);
+                last_push_sec = sec;
             }
         } else {
-            int need_bq = edge || (!last_bq.ok && (sec - last_bq_sec) >= 2) || ((sec - last_bq_sec) >= 20);
+            if (edge) {
+                eff_ma = max_ma;
+                good_vbus_cnt = 0;
+
+                push_pmu_props(1, (last_bq.ok && last_bq.avg_ma > 0) ? last_bq.avg_ma : max_ma, &last_bq);
+                last_push_sec = sec;
+            }
+            int need_bq = edge || (!last_bq.ok && (sec - last_bq_sec) >= 2) || ((sec - last_bq_sec) >= 15);
             if (edge || need_bq) {
-                apply_charge_cycle(tc, max_ma, &last_bq, need_bq);
+                apply_charge_cycle(tc, max_ma, &eff_ma, &good_vbus_cnt, vbus_mv, &last_bq, need_bq);
                 if (need_bq) last_bq_sec = sec;
+                last_push_sec = sec;
                 last_ext = 1;
+            } else if ((sec - last_push_sec) >= 5) {
+
+                int rep_ma = (last_bq.ok && last_bq.avg_ma > 0) ? last_bq.avg_ma : eff_ma;
+                push_pmu_props(1, rep_ma, &last_bq);
+                last_push_sec = sec;
             }
         }
 

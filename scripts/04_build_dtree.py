@@ -88,7 +88,82 @@ def extract_dt_from_ipsw(ipsw_path: Path, member: str) -> bytes:
     im.payload.decompress()
     return bytes(im.payload.data)
 
-def build_v5(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode: bool = False) -> bytes:
+def build_hybrid_dt_legacy(raw15: bytes, raw16: bytes) -> bytes:
+    _ = raw16
+    root15, end15 = parse_dt(raw15)
+    assert end15 == len(raw15) and serialize_dt(root15) == raw15, "15.8.8 DT round-trip failed"
+    m15 = build_path_map(root15)
+
+    if "/device-tree/arm-io/usb-complex" in m15:
+        m15["/device-tree/arm-io/usb-complex"].props["no-pmu"] = (struct.pack("<I", 1), 0)
+    if "/device-tree/arm-io/wdt" in m15:
+        m15["/device-tree/arm-io/wdt"].props["no-pmu"] = (struct.pack("<I", 1), 0)
+
+    if "/device-tree/arm-io/usb-complex/usb-device" in m15:
+        usb_dev = m15["/device-tree/arm-io/usb-complex/usb-device"]
+        usb_dev.props.pop("function-usb_500_100", None)
+        usb_dev.props.pop("function-dock_parent", None)
+        usb_dev.props["disable-charger-detect"] = (struct.pack("<I", 1), 0)
+        usb_dev.props["ncm-interrupt-ep-disabled"] = (struct.pack("<I", 1), 0)
+
+    if "/device-tree/arm-io/i2c1/tristar" in m15 and "/device-tree/charger" in m15:
+        chg_ph = m15["/device-tree/charger"].props["AAPL,phandle"][0][:4]
+        m15["/device-tree/arm-io/i2c1/tristar"].props["function-power_supply_change"] = (
+            chg_ph + b"Iump\x00\x00\x00\x00",
+            0,
+        )
+
+    if "/device-tree/charger" in m15:
+        chg = m15["/device-tree/charger"]
+        chg.props["num-docks"] = (struct.pack("<I", 0), 0)
+        chg.props.pop("function-dock_parent", None)
+
+    if "/device-tree/arm-io/mipi-dsim" in m15:
+        mipi = m15["/device-tree/arm-io/mipi-dsim"]
+        for sac_k in ("sac-enable", "function-saca", "function-saca_lpm"):
+            mipi.props.pop(sac_k, None)
+
+    dead_phandles = set()
+    for dead_p in (
+        "/device-tree/sacm",
+        "/device-tree/dock",
+        "/device-tree/arm-io/aop/iop-aop-nub/spherecontrol",
+    ):
+        if dead_p in m15 and "AAPL,phandle" in m15[dead_p].props:
+            dead_phandles.add(struct.unpack_from("<I", m15[dead_p].props["AAPL,phandle"][0])[0])
+
+    if dead_phandles:
+        for node in m15.values():
+            for k in list(node.props.keys()):
+                if k.startswith("function-") and len(node.props[k][0]) >= 4:
+                    if struct.unpack_from("<I", node.props[k][0])[0] in dead_phandles:
+                        node.props.pop(k)
+
+    if "/device-tree/arm-io/apcie/pci-bridge2" in m15:
+        m15["/device-tree/arm-io/apcie/pci-bridge2"].props["compatible"] = (b"apcie-bridge\x00", 0)
+
+    if "/device-tree/baseband" in m15 and "/device-tree/arm-io/gpio" in m15:
+        bb_node = m15["/device-tree/baseband"]
+        gpio_ph_bytes = m15["/device-tree/arm-io/gpio"].props["AAPL,phandle"][0][:4]
+        if "interrupt-parent" in bb_node.props and len(bb_node.props["interrupt-parent"][0]) == 8:
+            assert bb_node.props["interrupt-parent"][0][:4] == gpio_ph_bytes
+            bb_node.props["interrupt-parent"] = (gpio_ph_bytes, bb_node.props["interrupt-parent"][1])
+        if "interrupts" in bb_node.props and len(bb_node.props["interrupts"][0]) == 12:
+            bb_node.props["interrupts"] = (bb_node.props["interrupts"][0][:8], bb_node.props["interrupts"][1])
+
+    if "/device-tree/arm-io/spi2/multi-touch" in m15:
+        m15["/device-tree/arm-io/spi2/multi-touch"].props["Placement"] = (struct.pack("<I", 1), 0)
+
+    if "/device-tree/chosen" in m15:
+        chosen = m15["/device-tree/chosen"]
+        chosen.props["nvram-bank-size"] = (struct.pack("<I", 0x2000), 0)
+        chosen.props["nvram-bank-count"] = (struct.pack("<I", 2), 0)
+        chosen.props["nvram-current-bank"] = (struct.pack("<I", 0), 0)
+        chosen.props["nvram-proxy-data"] = (build_valid_chrp_nvram(0x2000), 0)
+
+    return serialize_dt(root15)
+
+def build_dtree(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode: bool = False) -> bytes:
     root15, end15 = parse_dt(raw15)
     assert end15 == len(raw15) and serialize_dt(root15) == raw15, "15.8.8 DT round-trip failed"
     root16, _ = parse_dt(raw16)
@@ -108,7 +183,9 @@ def build_v5(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode: bo
         for k, v in m16[path].props.items():
             if k in n15.props:
                 continue
-            if path == isp_path and k in ("function-focus_ldo", "function-cam_dvdd_gpio"):
+            if k.startswith("function-"):
+                continue
+            if path == "/device-tree/defaults" and k == "sep-size":
                 continue
             if path == "/device-tree" and k == "target-sub-type":
                 sub = b"N71AP\x00" if board == "n71ap" else b"N71mAP\x00"
@@ -118,11 +195,17 @@ def build_v5(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode: bo
 
     root15.props["target-type"] = (b"J71s\x00" if board == "n71ap" else b"J71t\x00", 0)
 
-    for fs_path in ("/device-tree/filesystems/fstab", "/device-tree/filesystems/fstab-ephemeral-diag-data"):
-        if fs_path in m15:
-            fs_node = m15[fs_path]
-            fs_node.children = [c for c in fs_node.children if c.name != "baseband-vol"]
-            fs_node.props["max_fs_entries"] = (struct.pack("<I", 6), 0)
+    if "/device-tree/arm-io/apcie/pci-bridge2" in m15:
+        m15["/device-tree/arm-io/apcie/pci-bridge2"].props["compatible"] = (b"apcie-bridge\x00", 0)
+
+    if "/device-tree/baseband" in m15 and "/device-tree/arm-io/gpio" in m15:
+        bb_node = m15["/device-tree/baseband"]
+        gpio_ph_bytes = m15["/device-tree/arm-io/gpio"].props["AAPL,phandle"][0][:4]
+        if "interrupt-parent" in bb_node.props and len(bb_node.props["interrupt-parent"][0]) == 8:
+            assert bb_node.props["interrupt-parent"][0][:4] == gpio_ph_bytes
+            bb_node.props["interrupt-parent"] = (gpio_ph_bytes, bb_node.props["interrupt-parent"][1])
+        if "interrupts" in bb_node.props and len(bb_node.props["interrupts"][0]) == 12:
+            bb_node.props["interrupts"] = (bb_node.props["interrupts"][0][:8], bb_node.props["interrupts"][1])
 
     disp = m15["/device-tree/arm-io/disp0"]
     disp.props["display-timing-info"] = (
@@ -143,10 +226,12 @@ def build_v5(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode: bo
     usb_dev.props.pop("function-usb_500_100", None)
     usb_dev.props.pop("function-dock_parent", None)
     usb_dev.props["disable-charger-detect"] = (struct.pack("<I", 1), 0)
+    usb_dev.props["ncm-interrupt-ep-disabled"] = (struct.pack("<I", 1), 0)
 
-    if "/device-tree/arm-io/i2c1/tristar" in m15:
+    if "/device-tree/arm-io/i2c1/tristar" in m15 and "/device-tree/charger" in m15:
+        chg_ph = m15["/device-tree/charger"].props["AAPL,phandle"][0][:4]
         m15["/device-tree/arm-io/i2c1/tristar"].props["function-power_supply_change"] = (
-            b"\x95\x00\x00\x00Iump\x00\x00\x00\x00",
+            chg_ph + b"Iump\x00\x00\x00\x00",
             0,
         )
 
@@ -161,6 +246,9 @@ def build_v5(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode: bo
         "/device-tree/arm-io/i2c0/display-pmu",
         "/device-tree/arm-io/i2c1/tigris",
         "/device-tree/arm-io/i2c1/charger",
+        "/device-tree/sacm",
+        "/device-tree/dock",
+        "/device-tree/arm-io/aop/iop-aop-nub/spherecontrol",
     ):
         if dead_p in m15 and "AAPL,phandle" in m15[dead_p].props:
             dead_phandles.add(struct.unpack_from("<I", m15[dead_p].props["AAPL,phandle"][0])[0])
@@ -198,15 +286,12 @@ def build_v5(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode: bo
 
     if "/device-tree/product" in m15:
         prod = m15["/device-tree/product"]
-        prod.props["boot-ios-diagnostics"] = (struct.pack("<I", 1), 0)
+        prod.props.pop("boot-ios-diagnostics", None)
         for drop_k in (
-            "baseband-chipset",
             "car-integration",
-            "gps-capable",
             "hearingaid-audio-equalization",
             "location-reminders",
             "low-power-wallet-mode",
-            "personal-hotspot",
             "ui-reachability",
             "watch-companion",
         ):
@@ -241,7 +326,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ipsw-1588", required=True, help="Stock iPhone 6s 15.8.8 IPSW")
     ap.add_argument("--ipsw-ipad5", required=True, help="Stock iPad 5 16.7.16 IPSW")
-    ap.add_argument("--out", required=True, help="Output IM4P path (e.g. build/DeviceTree.n71map_v5.im4p)")
+    ap.add_argument("--out", required=True, help="Output IM4P path (e.g. build/DeviceTree.n71map.im4p)")
     ap.add_argument("--out-ramdisk", default="", help="Optional Maintenance SSH RamDisk IM4P path (SEP/Effaceable enabled)")
     ap.add_argument("--board", choices=["n71map", "n71ap"], default="n71map")
     args = ap.parse_args()
@@ -253,11 +338,11 @@ def main() -> None:
     raw15 = extract_dt_from_ipsw(Path(args.ipsw_1588), dt15_member)
     raw16 = extract_dt_from_ipsw(Path(args.ipsw_ipad5), dt16_member)
 
-    out_raw = build_v5(raw15, raw16, board=args.board, ramdisk_mode=False)
-    write_dt_im4p(out_raw, Path(args.out), "DeviceTree v5")
+    out_raw = build_dtree(raw15, raw16, board=args.board, ramdisk_mode=True)
+    write_dt_im4p(out_raw, Path(args.out), "DeviceTree (Real-SEP + 24 dead-phandle & Display fix)")
 
     if args.out_ramdisk:
-        rd_raw = build_v5(raw15, raw16, board=args.board, ramdisk_mode=True)
+        rd_raw = build_dtree(raw15, raw16, board=args.board, ramdisk_mode=True)
         write_dt_im4p(rd_raw, Path(args.out_ramdisk), "DeviceTree RamDisk (SEP+Effaceable)")
 
 if __name__ == "__main__":

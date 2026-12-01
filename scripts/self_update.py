@@ -13,10 +13,10 @@ import urllib.error
 import urllib.request
 
 DEFAULT_REPO_URL = "https://github.com/yigitocak0-sys/yigitzra1n.git"
-DEFAULT_TARBALL_URL = "https://github.com/yigitocak0-sys/yigitzra1n/archive/refs/heads/main.tar.gz"
-DEFAULT_SHA_URL = "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/commits/main"
-DEFAULT_VERSION_URL = "https://raw.githubusercontent.com/yigitocak0-sys/yigitzra1n/main/VERSION"
-DEFAULT_BRANCH = "main"
+DEFAULT_TARBALL_URL = "https://github.com/yigitocak0-sys/yigitzra1n/archive/refs/heads/v2.tar.gz"
+DEFAULT_SHA_URL = "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/commits/v2"
+DEFAULT_VERSION_URL = "https://raw.githubusercontent.com/yigitocak0-sys/yigitzra1n/v2/VERSION"
+DEFAULT_BRANCH = "v2"
 
 PRESERVE_TOP = {
     ".git",
@@ -37,7 +37,6 @@ EXIT_OK = 0
 EXIT_ERR = 1
 EXIT_UPDATED = 10
 
-
 def has_working_git() -> bool:
     if not shutil.which("git"):
         return False
@@ -51,7 +50,6 @@ def has_working_git() -> bool:
         return r.returncode == 0
     except Exception:
         return False
-
 
 def run_cmd(cmd, cwd=None, timeout=10, env=None):
     merged_env = os.environ.copy()
@@ -67,7 +65,6 @@ def run_cmd(cmd, cwd=None, timeout=10, env=None):
         timeout=timeout,
         env=merged_env,
     )
-
 
 def get_remote_sha(repo_url: str, sha_url: str, branch: str, timeout: int) -> str:
     if has_working_git():
@@ -123,7 +120,6 @@ def get_remote_sha(repo_url: str, sha_url: str, branch: str, timeout: int) -> st
             pass
     return ""
 
-
 def ensure_exec_permissions(root: pathlib.Path) -> None:
     targets = [root / "yigitzra1n.sh"]
     scripts_dir = root / "scripts"
@@ -138,7 +134,6 @@ def ensure_exec_permissions(root: pathlib.Path) -> None:
                 t.chmod(mode | 0o755)
             except OSError:
                 pass
-
 
 def update_git_repo(
     root: pathlib.Path,
@@ -218,7 +213,6 @@ def update_git_repo(
     print(f"[+] Updated yigitzra1n to {fetch_sha[:7]}.")
     return EXIT_UPDATED
 
-
 def sha256_file(path: pathlib.Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -228,7 +222,6 @@ def sha256_file(path: pathlib.Path) -> str:
                 break
             h.update(b)
     return h.hexdigest()
-
 
 def safe_extract_tarball(tar_path: pathlib.Path, dest_dir: pathlib.Path) -> pathlib.Path:
     dest_resolved = dest_dir.resolve()
@@ -242,7 +235,6 @@ def safe_extract_tarball(tar_path: pathlib.Path, dest_dir: pathlib.Path) -> path
     if len(entries) == 1 and entries[0].is_dir():
         return entries[0]
     return dest_dir
-
 
 def tree_matches_source(src_root: pathlib.Path, dst_root: pathlib.Path) -> bool:
     for src_item in src_root.rglob("*"):
@@ -264,7 +256,6 @@ def tree_matches_source(src_root: pathlib.Path, dst_root: pathlib.Path) -> bool:
             if sha256_file(src_item) != sha256_file(dst_item):
                 return False
     return True
-
 
 def sync_from_source(src_root: pathlib.Path, dst_root: pathlib.Path) -> None:
     for src_item in sorted(src_root.rglob("*")):
@@ -298,7 +289,6 @@ def sync_from_source(src_root: pathlib.Path, dst_root: pathlib.Path) -> None:
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise
-
 
 def update_zip_install(
     root: pathlib.Path,
@@ -388,7 +378,6 @@ def update_zip_install(
         print(f"[+] Updated yigitzra1n to {remote_sha[:7]}.")
         return EXIT_UPDATED
 
-
 def get_remote_version(version_url: str, timeout: int) -> str:
     req = urllib.request.Request(
         version_url,
@@ -427,7 +416,6 @@ def get_remote_version(version_url: str, timeout: int) -> str:
             pass
     return ""
 
-
 def get_local_version_info(root: pathlib.Path) -> tuple:
     ver_file = root / "VERSION"
     local_ver = ver_file.read_text(encoding="utf-8", errors="ignore").strip() if ver_file.is_file() else "unknown"
@@ -441,7 +429,6 @@ def get_local_version_info(root: pathlib.Path) -> tuple:
         if cf.is_file():
             local_sha = cf.read_text(encoding="utf-8", errors="ignore").strip().lower()
     return local_ver, local_sha
-
 
 def show_version(
     root: pathlib.Path,
@@ -479,7 +466,6 @@ def show_version(
     elif remote_sha and local_sha and remote_sha != local_sha:
         if (root / ".git").exists() and has_working_git():
             ahead_r = run_cmd(["git", "rev-list", "--count", "HEAD"], cwd=root, timeout=5)
-            # Check locally known relation without modifying working tree
             status_r = run_cmd(["git", "branch", "-vv"], cwd=root, timeout=5)
             if status_r.returncode == 0 and "[origin/" in status_r.stdout and "ahead " in status_r.stdout:
                 print("Status            : Local repo has unpushed/newer commits than GitHub.")
@@ -488,7 +474,6 @@ def show_version(
     else:
         print("Status            : Up to date.")
     return EXIT_OK
-
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -517,7 +502,6 @@ def main() -> int:
     if (root / ".git").exists() and has_working_git():
         return update_git_repo(root, repo_url, sha_url, branch, timeout, explicit, check_only, args.force)
     return update_zip_install(root, repo_url, sha_url, tarball_url, branch, timeout, explicit, check_only, args.force)
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -32,6 +32,19 @@ extern void cache_clean_and_invalidate(void *address, size_t size);
 extern void spin(uint32_t usec);
 extern int printf(const char *fmt, ...);
 extern void command_register(const char *name, const char *desc, void (*cb)(const char *cmd, char *args));
+extern void *xnu_header(void);
+extern void *xnu_pf_get_kext_header(void *kheader, const char *kext_bundle_id);
+extern void free(void *ptr);
+extern void *dt_get_prop(const char *device, const char *prop, size_t *size) __asm__("_dt_get_prop$64");
+
+typedef struct {
+    uint64_t va;
+    uint64_t size;
+    uint8_t *cacheable_base;
+    uint8_t *device_base;
+} xnu_pf_range_t;
+
+extern xnu_pf_range_t *xnu_pf_section(void *header, const char *segment, const char *section);
 
 struct pongo_exports {
     const char *name;
@@ -428,6 +441,162 @@ static void draw_bootlogo(void) {
            gWidth, gHeight, gRowPixels, (unsigned long long)depth, have_base_fb);
 }
 
+static void apply_ssv_mode(int skip_ssv) {
+    void *kh = xnu_header();
+    if (!kh) {
+        printf("[SSV] ERROR: xnu_header() returned NULL.\n");
+        return;
+    }
+    void *apfs = xnu_pf_get_kext_header(kh, "com.apple.filesystems.apfs");
+    if (!apfs) {
+        printf("[SSV] ERROR: com.apple.filesystems.apfs kext header not found.\n");
+        return;
+    }
+    xnu_pf_range_t *range = xnu_pf_section(apfs, "__TEXT_EXEC", "__text");
+    if (!range || !range->cacheable_base || range->size < 32u) {
+        printf("[SSV] ERROR: APFS __TEXT_EXEC.__text range unavailable.\n");
+        if (range) free(range);
+        return;
+    }
+
+    volatile uint32_t *w = (volatile uint32_t *)range->cacheable_base;
+    size_t nw = (size_t)(range->size / 4u);
+
+    size_t idx1 = 0, idx2 = 0, idx3 = 0;
+    unsigned cnt1 = 0, cnt2 = 0, cnt3 = 0;
+    for (size_t i = 3u; i + 4u <= nw; i++) {
+        uint32_t cur = w[i];
+        if (w[i - 2u] == 0x910e2400u &&
+            (w[i - 1u] & 0xfc000000u) == 0x94000000u &&
+            (cur == 0xf9424bfbu || cur == 0x14000020u) &&
+            w[i + 1u] == 0xf94062e8u &&
+            w[i + 2u] == 0xf941e508u &&
+            w[i + 3u] == 0xb4000208u) {
+            idx1 = i;
+            cnt1++;
+        }
+        if ((w[i - 3u] & 0xfc000000u) == 0x14000000u &&
+            w[i - 2u] == 0xf94062e8u &&
+            w[i - 1u] == 0x3940e108u &&
+            (cur == 0x372806a8u || cur == 0xd503201fu) &&
+            w[i + 1u] == 0xf9002fffu &&
+            w[i + 2u] == 0x36000418u &&
+            w[i + 3u] == 0xf9402fe8u) {
+            idx2 = i;
+            cnt2++;
+        }
+        if (w[i - 3u] == 0x540000c3u &&
+            w[i - 2u] == 0x36701ce0u &&
+            w[i - 1u] == 0x14000004u &&
+            (cur == 0x51000ea8u || cur == 0x140000cbu) &&
+            w[i + 1u] == 0x71000d1fu &&
+            w[i + 2u] == 0x54001c68u &&
+            w[i + 3u] == 0xf9409e68u) {
+            idx3 = i;
+            cnt3++;
+        }
+    }
+
+    if (cnt1 != 1u || cnt2 != 1u || cnt3 != 1u) {
+        printf("[SSV] WARNING: unique site mismatch (c1=%u c2=%u c3=%u); skipping APFS modification.\n",
+               cnt1, cnt2, cnt3);
+        free(range);
+        return;
+    }
+
+    uint32_t t1 = skip_ssv ? 0x14000020u : 0xf9424bfbu;
+    uint32_t t2 = skip_ssv ? 0xd503201fu : 0x372806a8u;
+    uint32_t t3 = skip_ssv ? 0x140000cbu : 0x51000ea8u;
+    w[idx1] = t1;
+    w[idx2] = t2;
+    w[idx3] = t3;
+    cache_clean_and_invalidate(range->cacheable_base, (size_t)range->size);
+    free(range);
+
+    if (skip_ssv) {
+        printf("[SSV] skip-ssv ACTIVE (3 APFS sites patched -> livefs R/W enabled).\n");
+    } else {
+        printf("[SSV] stock SSV ACTIVE (3 APFS sites restored/verified -> sealed snapshot).\n");
+    }
+}
+
+static void cmd_ssv(const char *cmd, char *args) {
+    (void)cmd;
+    const char *p = args ? args : "";
+    while (*p == ' ' || *p == '\t') p++;
+    int skip = 0;
+    if ((p[0] == 's' && p[1] == 'k' && p[2] == 'i' && p[3] == 'p') ||
+        (p[0] == 'o' && p[1] == 'f' && p[2] == 'f') ||
+        (p[0] == 'd' && p[1] == 'i' && p[2] == 's') ||
+        p[0] == '0') {
+        skip = 1;
+    }
+    apply_ssv_mode(skip);
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void print_hex_bytes(const uint8_t *buf, size_t len) {
+    static const char hex[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < len; i++) {
+        char pair[3];
+        pair[0] = hex[(buf[i] >> 4) & 0xf];
+        pair[1] = hex[buf[i] & 0xf];
+        pair[2] = '\0';
+        printf("%s", pair);
+    }
+}
+
+static void cmd_boothash(const char *cmd, char *args) {
+    (void)cmd;
+    size_t len = 0;
+    uint8_t *prop = (uint8_t *)dt_get_prop("/chosen", "boot-manifest-hash", &len);
+    if (!prop || len == 0) {
+        printf("[BOOTHASH] ERROR: /chosen/boot-manifest-hash not found in DeviceTree.\n");
+        return;
+    }
+
+    printf("[BOOTHASH] current (len=%zu): ", len);
+    print_hex_bytes(prop, len);
+    printf("\n");
+
+    const char *p = args ? args : "";
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p == '\0') {
+        return;
+    }
+
+    uint8_t target[20];
+    for (size_t i = 0; i < 20; i++) {
+        int hi = hex_nibble(p[i * 2]);
+        int lo = (hi >= 0) ? hex_nibble(p[i * 2 + 1]) : -1;
+        if (hi < 0 || lo < 0) {
+            printf("[BOOTHASH] ERROR: expected 40-char hex SHA-1 digest.\n");
+            return;
+        }
+        target[i] = (uint8_t)((hi << 4) | lo);
+    }
+
+    if (len < 20) {
+        printf("[BOOTHASH] ERROR: property too short (len=%zu < 20).\n", len);
+        return;
+    }
+
+    for (size_t i = 0; i < 20; i++) {
+        prop[i] = target[i];
+    }
+    cache_clean_and_invalidate(prop, len);
+
+    printf("[BOOTHASH] updated (/chosen/boot-manifest-hash): ");
+    print_hex_bytes(prop, len);
+    printf("\n");
+}
+
 static void cmd_bootlogo(const char *cmd, char *args) {
     (void)cmd;
     (void)args;
@@ -446,5 +615,7 @@ static void cmd_hwinit(const char *cmd, char *args) {
 void module_entry(void) {
     command_register("hwinit", "N71m hwinit: Touch + WLAN + BT + CamLDO + SN2400 (usage: hwinit [read|enable])", cmd_hwinit);
     command_register("bootlogo", "Draw custom yigitzra1n framebuffer boot logo", cmd_bootlogo);
-    printf("[yigitzra1n] module ready (hwinit + custom bootlogo).\n");
+    command_register("ssv", "Toggle APFS SSV vs livefs R/W in RAM (usage: ssv [enable|skip])", cmd_ssv);
+    command_register("boothash", "Read or override /chosen/boot-manifest-hash (usage: boothash [40-char-hex])", cmd_boothash);
+    printf("[yigitzra1n] module ready (hwinit + custom bootlogo + ssv + boothash).\n");
 }

@@ -9,6 +9,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+ARM64_RESTORE_PATCHES = [
+    (0x044904, bytes.fromhex("08030035"), bytes.fromhex("1f2003d5"), "Always run SET_XARGS in PongoOS restore"),
+    (0x044944, bytes.fromhex("c6028052"), bytes.fromhex("06028052"), "Pass 16-byte sep xargsadd -v in PongoOS path"),
+    (0x04557C, bytes.fromhex("e9038052"), bytes.fromhex("c9038052"), "Enable xfb framebuffer handoff before bootux"),
+    (0x0D1D5E, b"cpf", b"xfb", "PongoOS module name cpf -> xfb"),
+    (0x0D843C, b"s://api.ipsw.me/v4/device/%s", b"://127.0.0.1:8765/device/%s\x00", "Local API endpoint redirect"),
+    (0x0D96ED, b"-progress", b"wdt=-1 -v", "Verbose restore boot-args + wdt=-1 (#1)"),
+    (0x0D9BA3, b"-progress", b"wdt=-1 -v", "Verbose restore boot-args + wdt=-1 (#2)"),
+    (0x0D9BD4, b"-progress", b"wdt=-1 -v", "Verbose restore boot-args + wdt=-1 (#3)"),
+    (0x0E0598, b"serial=3\n", b"-v\n\x00\x00\x00\x00\x00\x00", "Verbose boot-args via sep xargsadd -v"),
+    (0x0E07CC, b"cpf", b"xfb", "PongoOS /xfb command"),
+]
+
 ARM64_PATCHES = [
     (0x0031F4, bytes.fromhex("09b78152"), bytes.fromhex("09008052"), "Allow -z with -o and --allow-unsupport"),
     (0x044944, bytes.fromhex("c6028052"), bytes.fromhex("06028052"), "Always pass boot-args in PongoOS path"),
@@ -47,6 +60,19 @@ X86_64_PONGO_ZSTD_SIZE_OFF = 0x12B1B8
 PONGO_LOGO_LOOP_OFF = 0x03F84
 PONGO_LOGO_BITMAP_OFF = 0x2DEA4
 PONGO_LOGO_BITMAP_LEN = 128
+
+X86_64_RESTORE_PATCHES = [
+    (0x04A906, bytes.fromhex("7569"), bytes.fromhex("9090"), "Always run SET_XARGS in PongoOS restore (x86_64)"),
+    (0x04A93D, bytes.fromhex("6a16"), bytes.fromhex("6a10"), "Pass 16-byte sep xargsadd -v in PongoOS path (x86_64)"),
+    (0x04B8A0, bytes.fromhex("8d04851b000000"), bytes.fromhex("8d04451b000000"), "Enable xfb framebuffer handoff before bootux (x86_64)"),
+    (0x0E6366, b"cpf", b"xfb", "PongoOS module name cpf -> xfb (x86_64)"),
+    (0x0ECA3A, b"s://api.ipsw.me/v4/device/%s", b"://127.0.0.1:8765/device/%s\x00", "Local API endpoint redirect (x86_64)"),
+    (0x0EDCEB, b"-progress", b"wdt=-1 -v", "Verbose restore boot-args + wdt=-1 (#1) (x86_64)"),
+    (0x0EE1A1, b"-progress", b"wdt=-1 -v", "Verbose restore boot-args + wdt=-1 (#2) (x86_64)"),
+    (0x0EE1D2, b"-progress", b"wdt=-1 -v", "Verbose restore boot-args + wdt=-1 (#3) (x86_64)"),
+    (0x0F4B96, b"serial=3\n", b"-v\n\x00\x00\x00\x00\x00\x00", "Verbose boot-args via sep xargsadd -v (x86_64)"),
+    (0x0F4DCA, b"cpf", b"xfb", "PongoOS /xfb command (x86_64)"),
+]
 
 X86_64_PATCHES = [
     (0x0014EA, bytes.fromhex("a9b80d0000"), bytes.fromhex("a900000000"), "Allow -z with -o and --allow-unsupport (x86_64)"),
@@ -267,6 +293,7 @@ def main() -> None:
     dst_helper = bin_dir / "engine_helper"
     shutil.copy2(raw_helper, dst_helper)
     os.chmod(dst_helper, 0o755)
+    subprocess.run(["codesign", "-f", "-s", "-", str(dst_helper)], check=True, capture_output=True)
 
     orig_bytes = raw_main.read_bytes()
     slices = parse_fat_slices(orig_bytes)
@@ -275,19 +302,24 @@ def main() -> None:
     x86_off = slices["x86_64"][0] if "x86_64" in slices else None
 
     buf_restore = bytearray(orig_bytes)
-    apply_slice_patches(buf_restore, arm_off, ARM64_PATCHES, "arm64")
-    patch_embedded_pongo_logo(buf_restore, arm_off, PONGO_ZSTD_SLICE_OFF, PONGO_ZSTD_SIZE_OFF, "arm64")
+    apply_slice_patches(buf_restore, arm_off, ARM64_RESTORE_PATCHES, "arm64-restore")
     if x86_off is not None:
-        apply_slice_patches(buf_restore, x86_off, X86_64_PATCHES, "x86_64")
-        patch_embedded_pongo_logo(buf_restore, x86_off, X86_64_PONGO_ZSTD_SLICE_OFF, X86_64_PONGO_ZSTD_SIZE_OFF, "x86_64")
+        apply_slice_patches(buf_restore, x86_off, X86_64_RESTORE_PATCHES, "x86_64-restore")
 
     dst_restore = bin_dir / "engine_restore"
     dst_restore.write_bytes(buf_restore)
     os.chmod(dst_restore, 0o755)
     subprocess.run(["codesign", "-f", "-s", "-", str(dst_restore)], check=True, capture_output=True)
-    print(f"[+] Patched restore engine ready: {dst_restore}")
+    print(f"[+] Patched restore engine ready (SEP-racer enabled): {dst_restore}")
 
-    buf_boot = bytearray(buf_restore)
+    buf_pongo = bytearray(orig_bytes)
+    apply_slice_patches(buf_pongo, arm_off, ARM64_PATCHES, "arm64")
+    patch_embedded_pongo_logo(buf_pongo, arm_off, PONGO_ZSTD_SLICE_OFF, PONGO_ZSTD_SIZE_OFF, "arm64")
+    if x86_off is not None:
+        apply_slice_patches(buf_pongo, x86_off, X86_64_PATCHES, "x86_64")
+        patch_embedded_pongo_logo(buf_pongo, x86_off, X86_64_PONGO_ZSTD_SLICE_OFF, X86_64_PONGO_ZSTD_SIZE_OFF, "x86_64")
+
+    buf_boot = bytearray(buf_pongo)
     apply_slice_patches(buf_boot, arm_off, ARM64_NANDBOOT_PATCHES, "arm64-nandboot")
     if x86_off is not None:
         apply_slice_patches(buf_boot, x86_off, X86_64_NANDBOOT_PATCHES, "x86_64-nandboot")
@@ -298,7 +330,7 @@ def main() -> None:
     subprocess.run(["codesign", "-f", "-s", "-", str(dst_boot)], check=True, capture_output=True)
     print(f"[+] Patched boot engine ready: {dst_boot} ({len(ARM64_NANDBOOT_PATCHES)} nandboot patches)")
 
-    buf_ramdisk = bytearray(buf_restore)
+    buf_ramdisk = bytearray(buf_pongo)
     apply_slice_patches(buf_ramdisk, arm_off, ARM64_RAMDISK_PATCHES, "arm64-ramdisk")
     if x86_off is not None:
         apply_slice_patches(buf_ramdisk, x86_off, X86_64_RAMDISK_PATCHES, "x86_64-ramdisk")
@@ -310,10 +342,10 @@ def main() -> None:
     print(f"[+] Patched ramdisk engine ready: {dst_ramdisk} ({len(ARM64_RAMDISK_PATCHES)} ramdisk patches)")
 
     print("[*] Extracting embedded PongoOS modules...")
-    extract_pongo_modules(bytes(buf_restore[arm_off : arm_off + arm_sz]), mod_dir)
+    extract_pongo_modules(bytes(buf_pongo[arm_off : arm_off + arm_sz]), mod_dir)
 
     build_local_api(Path(args.ipsw_1588), Path(args.api_dir))
-    (out_dir / ".patch_rev").write_text("v2_x86_64\n", encoding="utf-8")
+    (out_dir / ".patch_rev").write_text("v5_sep_xfb\n", encoding="utf-8")
     print("[+] Engine & local API setup complete.")
 
 if __name__ == "__main__":

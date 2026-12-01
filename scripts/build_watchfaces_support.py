@@ -529,6 +529,23 @@ def main() -> None:
         assert new_tgt is not None
         struct.pack_into("<i", text_buf, off, new_tgt - (SEG_TEXT_BASE + off))
 
+    remapped_const_rel = 0
+    for off in range(0xB500, 0xBBC0, 4):
+        old_val = struct.unpack_from("<i", text_buf, off)[0]
+        raw_tgt = OLD_TEXT_BASE + off + old_val
+        flag_bits = raw_tgt & 1
+        base_tgt = raw_tgt & ~1
+        if (
+            OLD_DATACONST_BASE <= base_tgt <= OLD_DATACONST_END
+            or OLD_DATA_BASE <= base_tgt <= OLD_DATA_END
+            or OLD_DATADIRTY_BASE <= base_tgt <= OLD_DATADIRTY_END
+        ):
+            new_tgt = map_old_va(base_tgt)
+            assert new_tgt is not None, f"Unmapped __TEXT,__const rel32 at 0x{off:x} -> 0x{base_tgt:x}"
+            struct.pack_into("<i", text_buf, off, (new_tgt | flag_bits) - (SEG_TEXT_BASE + off))
+            remapped_const_rel += 1
+    print(f"[+] Remapped {remapped_const_rel} Swift cross-segment rel32 pointers in __TEXT,__const")
+
     extra_got_cursor = 0x1720
 
     def get_or_add_got_for_sym(orig_dp, sym):

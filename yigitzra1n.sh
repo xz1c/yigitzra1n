@@ -3,28 +3,12 @@ set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CALLER_PWD="${YIGITZRA1N_CALLER_PWD:-$PWD}"
-ORIG_ARGS=("$@")
-APP_HOME="${YIGITZRA1N_HOME:-$HOME/Library/Application Support/yigitzra1n}"
-BIN_DIR="${YIGITZRA1N_BIN_DIR:-$HOME/.local/bin}"
-GLOBAL_BIN="$BIN_DIR/yigitzra1n"
-
-_resolve_real_dir() {
-  local d="$1"
-  if [[ -d "$d" ]]; then
-    (cd "$d" && pwd -P)
-  else
-    printf '%s' "$d"
-  fi
-}
 
 _append_path_profile() {
   local rc_file="$1"
   local bin_dir="$2"
   local marker="# >>> yigitzra1n PATH >>>"
-  if [[ -f "$rc_file" ]] && grep -qF "$marker" "$rc_file" 2>/dev/null; then
-    return 1
-  fi
-  if [[ -f "$rc_file" ]] && grep -qF "$bin_dir" "$rc_file" 2>/dev/null; then
+  if [[ -f "$rc_file" ]] && { grep -qF "$marker" "$rc_file" 2>/dev/null || grep -qF "$bin_dir" "$rc_file" 2>/dev/null; }; then
     return 1
   fi
   mkdir -p "$(dirname "$rc_file")"
@@ -37,184 +21,66 @@ _append_path_profile() {
 }
 
 ensure_global_launcher_and_path() {
-  local app_dir="${1:-$APP_HOME}"
-  local fallback_src="${2:-}"
-  if [[ -z "$fallback_src" && -f "$app_dir/.yigitzra1n_source_dir" ]]; then
-    fallback_src="$(head -n 1 "$app_dir/.yigitzra1n_source_dir" 2>/dev/null || true)"
-  fi
-  if [[ -z "$fallback_src" ]]; then
-    fallback_src="$app_dir"
-  fi
+  local bin_dir="${YIGITZRA1N_BIN_DIR:-$HOME/.local/bin}"
+  local global_bin="$bin_dir/yigitzra1n"
+  local escaped_root=""
+  escaped_root="$(printf '%q' "$ROOT_DIR")"
 
-  mkdir -p "$BIN_DIR"
-  local escaped_fallback=""
-  escaped_fallback="$(printf '%q' "$fallback_src")"
-
+  mkdir -p "$bin_dir"
   local tmp_launcher=""
-  tmp_launcher="$(mktemp "$BIN_DIR/.yigitzra1n.XXXXXX")"
+  tmp_launcher="$(mktemp "$bin_dir/.yigitzra1n.XXXXXX")"
   cat > "$tmp_launcher" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-APP_HOME="\${YIGITZRA1N_HOME:-\$HOME/Library/Application Support/yigitzra1n}"
-FALLBACK_SRC=$escaped_fallback
-if [[ ! -f "\$APP_HOME/yigitzra1n.sh" ]]; then
-  echo "[*] Setting up yigitzra1n in \$APP_HOME..."
-  mkdir -p "\$APP_HOME"
-  if [[ -n "\$FALLBACK_SRC" && -f "\$FALLBACK_SRC/yigitzra1n.sh" ]]; then
-    cp -ca "\$FALLBACK_SRC/." "\$APP_HOME/" 2>/dev/null || cp -a "\$FALLBACK_SRC/." "\$APP_HOME/"
-    printf '%s\n' "\$FALLBACK_SRC" > "\$APP_HOME/.yigitzra1n_source_dir"
-    date +%s > "\$APP_HOME/.yigitzra1n_installed"
-  elif command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
-    _tmp_dl="\$(mktemp -d /tmp/yigitz_dl.XXXXXX)"
-    trap 'rm -rf "\$_tmp_dl"' EXIT
-    _dl_url="\${YIGITZRA1N_UPDATE_TARBALL_URL:-https://github.com/yigitocak0-sys/yigitzra1n/archive/refs/heads/main.tar.gz}"
-    curl -fsSL --connect-timeout 6 --max-time 30 \
-      -o "\$_tmp_dl/repo.tar.gz" \
-      "\$_dl_url"
-    tar -xzf "\$_tmp_dl/repo.tar.gz" -C "\$_tmp_dl"
-    _extracted="\$(find "\$_tmp_dl" -maxdepth 1 -type d ! -path "\$_tmp_dl" | head -n 1)"
-    [[ -n "\$_extracted" && -f "\$_extracted/yigitzra1n.sh" ]] || {
-      echo "[ERROR] Failed to download yigitzra1n." >&2
-      exit 1
-    }
-    cp -a "\$_extracted/." "\$APP_HOME/"
-    date +%s > "\$APP_HOME/.yigitzra1n_installed"
-    rm -rf "\$_tmp_dl"
-    trap - EXIT
-  else
-    echo "[ERROR] \$APP_HOME is missing and curl/tar unavailable to restore it." >&2
-    exit 1
-  fi
-  chmod +x "\$APP_HOME/yigitzra1n.sh"
+TARGET_DIR=$escaped_root
+if [[ ! -f "\$TARGET_DIR/yigitzra1n.sh" ]]; then
+  echo "[ERROR] yigitzra1n directory missing: \$TARGET_DIR" >&2
+  exit 1
 fi
-exec "\$APP_HOME/yigitzra1n.sh" "\$@"
+export YIGITZRA1N_CALLER_PWD="\$PWD"
+exec "\$TARGET_DIR/yigitzra1n.sh" "\$@"
 EOF
   chmod 755 "$tmp_launcher"
-  if [[ -f "$GLOBAL_BIN" ]] && cmp -s "$tmp_launcher" "$GLOBAL_BIN" 2>/dev/null; then
+
+  local updated_launcher=0
+  if [[ -f "$global_bin" ]] && cmp -s "$tmp_launcher" "$global_bin" 2>/dev/null; then
     rm -f "$tmp_launcher"
   else
-    mv -f "$tmp_launcher" "$GLOBAL_BIN"
+    mv -f "$tmp_launcher" "$global_bin"
+    updated_launcher=1
   fi
 
   local sys_linked=0
-  if [[ "${YIGITZRA1N_NO_SYSTEM_BIN:-0}" != "1" ]]; then
-    local sdir=""
-    for sdir in /opt/homebrew/bin /usr/local/bin; do
-      if [[ -d "$sdir" && -w "$sdir" ]]; then
-        if [[ ! -e "$sdir/yigitzra1n" || -L "$sdir/yigitzra1n" ]]; then
-          ln -sf "$GLOBAL_BIN" "$sdir/yigitzra1n" 2>/dev/null && sys_linked=1 || true
-        fi
+  local sdir=""
+  for sdir in /opt/homebrew/bin /usr/local/bin; do
+    if [[ -d "$sdir" && -w "$sdir" ]]; then
+      if [[ ! -e "$sdir/yigitzra1n" || -L "$sdir/yigitzra1n" ]]; then
+        ln -sf "$global_bin" "$sdir/yigitzra1n" 2>/dev/null && sys_linked=1 || true
       fi
-    done
-  fi
+    fi
+  done
 
   local rc_updated=0
   local rc=""
-  _append_path_profile "$HOME/.zshrc" "$BIN_DIR" && rc_updated=1 || true
+  _append_path_profile "$HOME/.zshrc" "$bin_dir" && rc_updated=1 || true
   for rc in "$HOME/.bash_profile" "$HOME/.bashrc"; do
-    if [[ -f "$rc" ]]; then
-      _append_path_profile "$rc" "$BIN_DIR" && rc_updated=1 || true
-    fi
+    [[ -f "$rc" ]] && { _append_path_profile "$rc" "$bin_dir" && rc_updated=1 || true; }
   done
 
-  if [[ "$rc_updated" -eq 1 && "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
+  if [[ "$updated_launcher" -eq 1 || "$rc_updated" -eq 1 ]] && [[ "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
     if [[ "$sys_linked" -eq 1 ]] || command -v yigitzra1n >/dev/null 2>&1; then
-      echo "[+] Installed global 'yigitzra1n' command — you can now run 'yigitzra1n' from anywhere."
+      echo "[+] Global 'yigitzra1n' command ready (points to $ROOT_DIR)."
     else
-      echo "[+] Installed global 'yigitzra1n' command ($GLOBAL_BIN) and added $BIN_DIR to PATH (~/.zshrc)."
-      echo "    Open a new terminal or run: source ~/.zshrc"
+      echo "[+] Global 'yigitzra1n' command installed ($global_bin). Run: source ~/.zshrc"
     fi
   fi
 }
 
-_version_gt() {
-  local v1="$1" v2="$2"
-  [[ -n "$v1" && -n "$v2" && "$v1" != "$v2" ]] || return 1
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$v1" "$v2" <<'PY' 2>/dev/null
-import re, sys
-def norm(s):
-    return [int(x) for x in re.findall(r"\d+", s)]
-sys.exit(0 if norm(sys.argv[1]) > norm(sys.argv[2]) else 1)
-PY
-    return $?
-  fi
-  [[ "$(printf '%s\n%s\n' "$v1" "$v2" | sort -V | tail -n 1)" == "$v1" ]]
-}
-
-_sync_missing_data_dirs() {
-  local src="$1" dst="$2"
-  local item=""
-  for item in build ipsw .cache .venv .yigitzra1n_init; do
-    [[ -e "$src/$item" ]] || continue
-    if [[ ! -e "$dst/$item" ]]; then
-      cp -ca "$src/$item" "$dst/$item" 2>/dev/null || cp -a "$src/$item" "$dst/$item"
-    elif [[ -d "$src/$item" && -d "$dst/$item" ]]; then
-      if command -v rsync >/dev/null 2>&1; then
-        rsync -a --ignore-existing "$src/$item/" "$dst/$item/" 2>/dev/null || true
-      elif command -v python3 >/dev/null 2>&1; then
-        python3 - "$src/$item" "$dst/$item" <<'PY' 2>/dev/null || true
-import os, pathlib, shutil, sys
-sroot, droot = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-for sp in sroot.rglob("*"):
-    rel = sp.relative_to(sroot)
-    dp = droot / rel
-    if dp.exists() or dp.is_symlink():
-        continue
-    dp.parent.mkdir(parents=True, exist_ok=True)
-    if sp.is_symlink():
-        os.symlink(os.readlink(sp), dp)
-    elif sp.is_dir():
-        dp.mkdir(parents=True, exist_ok=True)
-    elif sp.is_file():
-        shutil.copy2(sp, dp)
-PY
-      fi
-    fi
-  done
-}
-
-ensure_app_home_and_relocate() {
-  local root_real="" app_real=""
-  root_real="$(_resolve_real_dir "$ROOT_DIR")"
-  mkdir -p "$(dirname "$APP_HOME")"
-  app_real="$(_resolve_real_dir "$APP_HOME")"
-
-  if [[ "${YIGITZRA1N_NO_RELOCATE:-0}" != "1" && "$root_real" != "$app_real" ]]; then
-    if [[ ! -f "$APP_HOME/.yigitzra1n_installed" || ! -f "$APP_HOME/yigitzra1n.sh" ]]; then
-      echo "[*] Installing yigitzra1n into $APP_HOME..."
-      mkdir -p "$APP_HOME"
-      cp -ca "$ROOT_DIR/." "$APP_HOME/" 2>/dev/null || cp -a "$ROOT_DIR/." "$APP_HOME/"
-      chmod +x "$APP_HOME/yigitzra1n.sh"
-      printf '%s\n' "$root_real" > "$APP_HOME/.yigitzra1n_source_dir"
-      date +%s > "$APP_HOME/.yigitzra1n_installed"
-    else
-      _sync_missing_data_dirs "$ROOT_DIR" "$APP_HOME"
-      local src_ver="" app_ver=""
-      [[ -f "$ROOT_DIR/VERSION" ]] && src_ver="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION" 2>/dev/null || true)"
-      [[ -f "$APP_HOME/VERSION" ]] && app_ver="$(tr -d '[:space:]' < "$APP_HOME/VERSION" 2>/dev/null || true)"
-      if _version_gt "$src_ver" "$app_ver"; then
-        local citem=""
-        for citem in yigitzra1n.sh VERSION LICENSE README.md tutorial.txt config entitlements scripts src .git; do
-          [[ -e "$ROOT_DIR/$citem" ]] || continue
-          rm -rf "$APP_HOME/$citem"
-          cp -ca "$ROOT_DIR/$citem" "$APP_HOME/$citem" 2>/dev/null || cp -a "$ROOT_DIR/$citem" "$APP_HOME/$citem"
-        done
-        chmod +x "$APP_HOME/yigitzra1n.sh"
-      fi
-      printf '%s\n' "$root_real" > "$APP_HOME/.yigitzra1n_source_dir"
-    fi
-    ensure_global_launcher_and_path "$APP_HOME" "$root_real"
-    exec env YIGITZRA1N_FALLBACK_SRC="$root_real" YIGITZRA1N_CALLER_PWD="$CALLER_PWD" "$APP_HOME/yigitzra1n.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
-  fi
-
-  if [[ "$root_real" == "$app_real" && ! -f "$APP_HOME/.yigitzra1n_installed" ]]; then
-    date +%s > "$APP_HOME/.yigitzra1n_installed"
-  fi
-  ensure_global_launcher_and_path "$ROOT_DIR" "${YIGITZRA1N_FALLBACK_SRC:-}"
-}
-
-ensure_app_home_and_relocate
+# Clear macOS quarantine on bundled tools/scripts so users who only unquarantined yigitzra1n.sh don't hit EPERM
+if command -v xattr >/dev/null 2>&1; then
+  xattr -dr com.apple.quarantine "$ROOT_DIR/tools" "$ROOT_DIR/scripts" 2>/dev/null || true
+fi
+[[ -d "$ROOT_DIR/tools/host_bin" ]] && chmod +x "$ROOT_DIR/tools/host_bin/"* 2>/dev/null || true
 
 source "$ROOT_DIR/config/firmware_urls.env"
 source "$ROOT_DIR/scripts/telemetry.sh"
@@ -233,49 +99,50 @@ export TMPDIR="$BUILD_DIR/.tmp"
 FORCE=0
 SKIP_DOWNLOAD=0
 QUIET=0
-NO_UPDATE=0
-SKIP_SILEO=0
+NO_UPDATE=1
+SKIP_SSV=1
 BLOCK_PATH=""
 BOOT_ARGS=""
+BOOT_MANIFEST_HASH=""
 DEVICE_HOST="127.0.0.1"
 DEVICE_PORT="2222"
 PORT_EXPLICIT=0
-IC_INFO=""
 OUT_PATH=""
 ASSUME_YES=0
 LIST_MODE=0
 UNINSTALL_TARGET=""
 POS_ARG=""
 MESSAGE_PARTS=()
+ORIG_ARGS=("$@")
 
 usage() {
   cat <<'EOF'
-yigitzra1n — iOS 16.7.16 (20H392) for iPhone 6s (N71mAP / TSMC s8003, experimental Samsung s8000)
+yigitzra1n v2.0 — iOS 16.7.16 (20H392) for iPhone 6s (Real SEP + Mav13 Baseband + Official Apple Activation)
 
 Prerequisite: Your iPhone 6s must be running iOS 15.8.8 (19H422) before installation.
 
 Commands:
-  doctor        Check macOS tools, Brew packages, Python venv, IPSWs, boot block & connected device.
+  doctor        Check macOS tools, Brew packages, Python venv, host tools, IPSWs & connected device.
   prepare       Download (or reuse from ipsw/, symlinks supported) the 3 stock Apple IPSWs
-                and build all patched images (kernel v6, DeviceTree v5, RamDisks, Hybrid RootFS).
-  install       Interactive guided restore & permanent boot-block setup (prompts for DFU mode).
-  boot          Tethered boot an installed iPhone 6s into iOS 16.7.16 (verbose logs + centered
-                yigitzra1n logo by default; auto-installs Sileo & default repos; --quiet hides text).
-  sileo         Install/update Sileo & default repos over USB SSH (no reboot needed).
+                and build all patched images (kernel + Mav13 baseband, DeviceTree, RamDisks, Hybrid RootFS + fairplayd.H2).
+  install       Interactive guided restore & PTE boot-block setup (prompts for DFU mode; flashes Mav13 baseband + FDR + SEP).
+  boot          Two-stage tethered boot into iOS 16.7.16 (mounts livefs R/W by default;
+                Sileo & hardware fixes are already embedded offline; pass --quiet to hide
+                kernel text or --sealed-ssv for read-only SSV snapshot).
   sideload      Native IPA sideloader over USB SSH (`sideload <app.ipa> | --list | --uninstall <id>`).
   panic-check   Pull all panic-full*.ips logs from the connected iOS 16 device to your Mac.
   panic-send    Pull, zip, and send device panic-full logs to the developer after confirmation.
-  export-block  Export your saved SHC/PTE boot block to a backup path (`export-block [path]`).
-  import-block  Import a backed-up SHC/PTE boot block (`import-block <file.bin>`).
+  export-block  Export your saved PTE/SHC boot block to a backup path (`export-block [path]`).
+  import-block  Import a backed-up PTE/SHC boot block (`import-block <file.bin>`).
   ssh-ramdisk   Boot the maintenance OpenSSH RamDisk (port 22 over USB via iproxy).
-  uninstall     Reset the unencrypted iOS 16 APFS container (/dev/disk0s1) via SSH RamDisk so
+  fetch-preboot Read and cache the device's /private/preboot/active UUID via SSH RamDisk
+                (only needed for emergency --ibec-sep fallback without NAND iBoot).
+  uninstall     Reset the iOS 16 APFS container (/dev/disk0s1) via SSH RamDisk so
                 stock iOS 15.8.8 restores cleanly without iTunes/Finder Error 9.
-  activate      Activate device & complete initial setup over SSH/USB.
-  patch-device  Apply/refresh live userland patches over SSH (optional --ic-info).
   message       Send a direct bug report, result, or thank-you message to Yigit (I read them!).
   messages      View your sent messages and check for developer replies.
-  version       Show installed version and latest GitHub version without updating.
-  update        Check GitHub and update yigitzra1n in place (supports both git and ZIP installs).
+  version       Show local yigitzra1n v2.0 version info.
+  update        Self-update when configured with your v2.0 repository URL (disabled by default to protect local builds).
   clean         Remove build/ artifacts on your Mac (keeps ipsw/ and .cache/; does not touch device).
 
 Options:
@@ -285,12 +152,15 @@ Options:
   --no-update        Skip automatic GitHub update check on startup
   --quiet, -q        Disable verbose kernel boot console (-v)
   --verbose          Explicitly enable verbose kernel boot console (-v, default)
-  --skip-sileo       Skip post-boot Sileo check/install over USB SSH
+  --skip-ssv, -skip-ssv
+                     Disable APFS SSV snapshot selection and mount livefs R/W on boot (default)
+  --sealed-ssv       Boot from read-only sealed APFS SSV snapshot instead of livefs R/W
   --block PATH       Explicit path to device boot block (.bin)
   --boot-args STR    Custom kernel boot-args for `boot`
+  --boot-manifest-hash HEX
+                     Explicit 40-char Preboot UUID for emergency --ibec-sep fallback (also cached)
   --host IP          SSH host (default: 127.0.0.1)
   --port PORT        SSH port (default: auto USB iproxy)
-  --ic-info PATH     Install your device's FairPlay IC-Info.sisv during `patch-device`
   --out PATH         Destination directory/file for `panic-check` or `export-block`
   --yes, -y          Confirm prompt non-interactively (e.g. `panic-send`)
   --list             List non-stock apps in /Applications (`sideload --list`)
@@ -313,12 +183,13 @@ while [[ $# -gt 0 ]]; do
     --no-update) NO_UPDATE=1; shift ;;
     --quiet|-q) QUIET=1; shift ;;
     --verbose) QUIET=0; shift ;;
-    --skip-sileo) SKIP_SILEO=1; shift ;;
+    --skip-ssv|-skip-ssv) SKIP_SSV=1; shift ;;
+    --sealed-ssv|--ssv) SKIP_SSV=0; shift ;;
     --block) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; BLOCK_PATH="$2"; shift 2 ;;
     --boot-args) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; BOOT_ARGS="$2"; shift 2 ;;
+    --boot-manifest-hash) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; BOOT_MANIFEST_HASH="$2"; shift 2 ;;
     --host) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; DEVICE_HOST="$2"; shift 2 ;;
     --port) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; DEVICE_PORT="$2"; PORT_EXPLICIT=1; shift 2 ;;
-    --ic-info) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; IC_INFO="$2"; shift 2 ;;
     --out) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; OUT_PATH="$2"; shift 2 ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     --list) LIST_MODE=1; shift ;;
@@ -369,7 +240,7 @@ run_self_update() {
     if [[ "$mode" == "version" ]]; then
       local local_ver="unknown"
       [[ -f "$ROOT_DIR/VERSION" ]] && local_ver="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION" 2>/dev/null || echo unknown)"
-      echo "Installed version : $local_ver"
+      echo "Installed version : ${local_ver}"
       echo "Install path      : $ROOT_DIR"
       echo "Latest version    : unavailable (python3 / Xcode Command Line Tools not installed)"
       return 0
@@ -396,37 +267,27 @@ run_self_update() {
   return 0
 }
 
-print_legacy_sileo_notice() {
-  cat <<'NOTICE'
-----------------------------------------------------------------------
-  [NOTICE] Updating from an older yigitzra1n version?
-    * Global CLI enabled: run 'yigitzra1n <command>' from anywhere (no cd needed!).
-    * Already booted into iOS 16? Run:  yigitzra1n sileo
-      (Installs Sileo & 5 default repos over USB — no reboot!)
-    * Or run 'yigitzra1n boot' as usual — it installs them automatically on boot.
-----------------------------------------------------------------------
-NOTICE
-}
-
 if [[ "$CMD" == "version" ]]; then
   run_self_update "version"
   exit $?
 fi
 
 if [[ "$CMD" == "update" ]]; then
+  if [[ "${YIGITZRA1N_ALLOW_UNSAFE_UPDATE:-0}" != "1" ]]; then
+    echo "[INFO] 'update' is disabled by default in yigitzra1n v2.0 until your v2.0 GitHub URL is configured in scripts/self_update.py." >&2
+    echo "       Use 'git pull' inside this repository or pass YIGITZRA1N_ALLOW_UNSAFE_UPDATE=1." >&2
+    exit 0
+  fi
   run_self_update "apply"
-  upd_exit=$?
-  ensure_global_launcher_and_path "$ROOT_DIR" "${YIGITZRA1N_FALLBACK_SRC:-}"
-  [[ "$upd_exit" -eq 0 ]] && print_legacy_sileo_notice
-  exit "$upd_exit"
+  exit $?
+fi
+
+if [[ "$CMD" != "clean" && "$CMD" != "version" ]]; then
+  ensure_global_launcher_and_path
 fi
 
 if [[ "$CMD" != "clean" && "$CMD" != "version" && "$CMD" != "doctor" && "$CMD" != "export-block" && "$CMD" != "import-block" && "$NO_UPDATE" -eq 0 && "${YIGITZRA1N_NO_UPDATE:-0}" != "1" && "${YIGITZRA1N_UPDATED:-0}" != "1" ]]; then
   run_self_update "auto"
-fi
-
-if [[ "${YIGITZRA1N_UPDATED:-0}" == "1" && "$CMD" != "sileo" ]]; then
-  print_legacy_sileo_notice
 fi
 
 export TELEMETRY_CMD="$CMD"
@@ -435,7 +296,7 @@ export TELEMETRY_PARENT=1
 export TELEMETRY_MARKER_FILE="$BUILD_DIR/.tmp/.telemetry_reported"
 rm -f "$TELEMETRY_MARKER_FILE" 2>/dev/null || true
 telemetry_track_first_run "$ROOT_DIR" "$CMD"
-if [[ "$CMD" != "clean" && "$CMD" != "messages" && "$CMD" != "update" && "${YIGITZRA1N_MSG_CHECKED:-0}" != "1" ]]; then
+if [[ "$CMD" != "clean" && "$CMD" != "messages" && "$CMD" != "update" && "$CMD" != "version" && "$CMD" != "doctor" && "$CMD" != "export-block" && "$CMD" != "import-block" && "${YIGITZRA1N_MSG_CHECKED:-0}" != "1" ]]; then
   export YIGITZRA1N_MSG_CHECKED=1
   telemetry_check_unread_messages || true
 fi
@@ -455,28 +316,86 @@ ensure_local_server() {
   YIGITZRA1N_IPSW_DIR="$IPSW_DIR" python3 - "$ROOT_DIR/scripts" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
-import pongo_wifi_boot
-pongo_wifi_boot.ensure_local_server()
+import pongo_boot
+pongo_boot.ensure_local_server()
 PY
 }
 
 run_engine_clean() {
   mkdir -p "$BUILD_DIR"
   python3 - "$ENGINE_DIR" "$BUILD_DIR/engine_session.log" "$@" <<'PY'
-import errno, os, pty, re, select, subprocess, sys
+import errno, os, pty, re, select, signal, subprocess, sys, time
 
 cwd, log_path = sys.argv[1], sys.argv[2]
 cmd = sys.argv[3:]
+is_helper = os.path.basename(cmd[0]) == "engine_helper"
+verbose_engine = os.environ.get("YIGITZRA1N_VERBOSE_ENGINE", "") == "1"
 pat = re.compile(r"turdus(?:_m3rula|_merula|ra1n)?", re.IGNORECASE)
+ansi_re = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+watch_targets = ("Checkmate?", "Sending pongo image")
+recovery_markers = ("# DFU helper", "Ready? Process will start", "Found recovery mode device")
+helper_milestones = (
+    "Found DFU mode device",
+    "checkm8 reset stage",
+    "checkm8 setup stage",
+    "Entered initial checkm8 state",
+    "checkm8 trigger stage",
+    "Checkmate?",
+    "Found download mode device",
+    "Sending pongo image",
+    "Found pongo mode device",
+    "Sent sep_racer",
+    "Sent sep_block",
+    "Sent pwn_seprom",
+)
+noise_substrings = (
+    "pongoOS", "#====", "checkra.in", "sep.lol", "SEP racer", "KPF beta",
+    "Proudly written in nano", "Kim Jong Cracks", "kok3shi", "Original exploit by",
+    "Module made by", "Thanks to ===", "This software is not for sale",
+    "If you purchased this", "report the seller", "Get it for free",
+    "KPF: Found ", "KPF: found ", "KPF: Applied patchset", "[modload_macho",
+    "Applied FORCE_DFU", "Applied ROM shellcode", "Applied shellcode length",
+    "Applied boot hook", "Applied pf hook", "Applied pf flag", "Resolved branch",
+    "Setting tethered_flags", "xnu now owns the framebuffer",
+)
+
+def is_noise_line(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return False
+    if any(k in s for k in noise_substrings):
+        return True
+    if s.startswith("# ") and ("====" in s or "(c)" in s or "argp" in s or "jonseals" in s or "never_released" in s or "psychotea" in s or "Cellebrite" in s or "Alfie CG" in s or "staturnz" in s or "Clarity" in s):
+        return True
+    return False
 
 master_fd, slave_fd = pty.openpty()
-proc = subprocess.Popen(cmd, cwd=cwd, stdin=0, stdout=slave_fd, stderr=slave_fd, close_fds=True)
+stdin_src = subprocess.DEVNULL if is_helper else 0
+proc = subprocess.Popen(cmd, cwd=cwd, stdin=stdin_src, stdout=slave_fd, stderr=slave_fd, close_fds=True)
 os.close(slave_fd)
+
+line_buf = ""
+pending_out = ""
+recent_lines = []
+active_stage = None
+active_since = 0.0
+warned = False
+aborted_recovery = False
+
+def maybe_warn():
+    global warned
+    if active_stage and not warned and (time.monotonic() - active_since) >= 5.0:
+        warned = True
+        sys.stdout.write(
+            f"\n[!] Stuck at '{active_stage}' for 5s — briefly unplug the Lightning cable for ~1s and plug it back in! (bu aşamada takıldıysan kabloyu çıkar tak yap)\n"
+        )
+        sys.stdout.flush()
 
 with open(log_path, "ab") as logf:
     while True:
         r, _, _ = select.select([master_fd], [], [], 0.25)
         if not r:
+            maybe_warn()
             if proc.poll() is not None:
                 break
             continue
@@ -491,13 +410,119 @@ with open(log_path, "ab") as logf:
         logf.write(chunk)
         logf.flush()
         txt = pat.sub("yigitzra1n", chunk.decode("utf-8", errors="replace"))
-        sys.stdout.write(txt)
-        sys.stdout.flush()
+        clean_chunk = ansi_re.sub("", txt)
 
+        if verbose_engine:
+            sys.stdout.write(txt)
+            sys.stdout.flush()
+        elif is_helper:
+            # Show real checkm8/PongoOS stage milestones while hiding noisy shellcode/KPF banners.
+            pending_out += clean_chunk.replace("\r\n", "\n").replace("\r", "\n")
+            while "\n" in pending_out:
+                ln, pending_out = pending_out.split("\n", 1)
+                s = ln.strip()
+                if s:
+                    recent_lines.append(s)
+                    if len(recent_lines) > 20:
+                        recent_lines.pop(0)
+                    msg = re.sub(r"^\[[^\]]+\]\s*<Log>\s*", "", s)
+                    low = msg.lower()
+                    if any(k in low for k in ("error:", "fatal", "failed", "unable to")) and not is_noise_line(s):
+                        sys.stdout.write(f"  [!] {msg}\n")
+                        sys.stdout.flush()
+                    elif any(m in msg for m in helper_milestones):
+                        if any(t in msg for t in watch_targets):
+                            sys.stdout.write(f"  [*] {msg} (bu aşamada takıldıysan kabloyu çıkar tak yap)\n")
+                        else:
+                            sys.stdout.write(f"  [*] {msg}\n")
+                        sys.stdout.flush()
+        else:
+            # Restore mode: preserve live progress bars (\r) and milestone lines, hide raw Pongo/KPF banners.
+            if "\r" in txt and "\n" not in txt:
+                if not is_noise_line(clean_chunk):
+                    sys.stdout.write(txt)
+                    sys.stdout.flush()
+            else:
+                pending_out += txt.replace("\r\n", "\n")
+                while "\n" in pending_out:
+                    ln, pending_out = pending_out.split("\n", 1)
+                    plain = ansi_re.sub("", ln).strip()
+                    if plain:
+                        recent_lines.append(plain)
+                        if len(recent_lines) > 20:
+                            recent_lines.pop(0)
+                    if not is_noise_line(plain):
+                        if any(t in plain for t in watch_targets):
+                            sys.stdout.write(ln + " (bu aşamada takıldıysan kabloyu çıkar tak yap)\n")
+                        else:
+                            sys.stdout.write(ln + "\n")
+                        sys.stdout.flush()
+
+        line_buf = (line_buf + clean_chunk)[-4096:]
+        if is_helper and any(m in line_buf for m in recovery_markers):
+            aborted_recovery = True
+            sys.stdout.write(
+                "\n[!] Device dropped into Recovery mode instead of PongoOS (aborting built-in DFU loop).\n"
+            )
+            sys.stdout.flush()
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            break
+
+        parts = [p.strip() for p in re.split(r"[\r\n]+", line_buf) if p.strip()]
+        if parts:
+            tail = parts[-1]
+            matched = next((t for t in watch_targets if t in tail), None)
+            if matched:
+                if matched != active_stage:
+                    active_stage = matched
+                    active_since = time.monotonic()
+                    warned = False
+            elif active_stage is not None:
+                active_stage = None
+                warned = False
+        maybe_warn()
+
+if aborted_recovery and proc.poll() is None:
+    try:
+        proc.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 proc.wait()
 os.close(master_fd)
+if aborted_recovery:
+    sys.exit(42)
+if proc.returncode != 0 and is_helper and not verbose_engine and recent_lines:
+    sys.stderr.write("[!] Engine helper failed; last lines from engine_session.log:\n")
+    for ln in recent_lines[-6:]:
+        sys.stderr.write("    " + ln + "\n")
+    sys.stderr.flush()
 sys.exit(proc.returncode)
 PY
+}
+
+enter_pwndfu_clean() {
+  local attempt rc=0
+  for attempt in 1 2; do
+    sleep 0.4
+    rc=0
+    run_engine_clean ./bin/engine_helper -D || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      echo "[+] pwnDFU ready."
+      sleep 0.6
+      return 0
+    fi
+    if [[ "$attempt" -eq 1 ]]; then
+      echo "[!] pwnDFU attempt 1 exited (rc=$rc); retrying after brief USB settle..." >&2
+      sleep 1.0
+    fi
+  done
+  return "$rc"
 }
 
 INSTALL_STATE_FILE="$BUILD_DIR/.install_state"
@@ -522,9 +547,11 @@ detect_install_state() {
 
 state_label() {
   case "$1" in
-    STEP1_DONE)         echo "STEP 1/3 — Boot Block captured (Next: STEP 2/3 yigitzra1n NAND Restore)" ;;
-    STEP2_RESTORE_DONE) echo "STEP 2/3 — yigitzra1n NAND Restore finished (Next: STEP 3/3 First Boot)" ;;
-    *)                  echo "$1" ;;
+    STEP1_DONE)           echo "STEP 1/3 — A9 SHC Boot Block captured (Next: STEP 2/3 Hybrid iOS 16.7.16 NAND Restore)" ;;
+    STEP2_RESTORE_DONE)   echo "STEP 2/3 — Hybrid iOS 16.7.16 NAND Restore finished (Next: STEP 3/3 PTE Boot Block)" ;;
+    STEP3A_POST_SHC_DONE) echo "STEP 2/3 — SHC Boot Block ready (Next: STEP 3/3 PTE Boot Block)" ;;
+    STEP3B_PTE_DONE)      echo "STEP 3/3 — PTE Boot Block ready (Next: Boot iOS 16.7.16)" ;;
+    *)                    echo "$1" ;;
   esac
 }
 
@@ -849,27 +876,31 @@ cmd_prepare() {
     --ipsw-1588 "$ipsw_1588"
 
   TELEMETRY_STEP="PREPARE_5_KERNEL_DT"
-  echo ">>> [yigitzra1n 5/7] Building kernelcache v6 & DeviceTree v5 from stock IPSWs..."
-  telemetry_run_py "03_build_kernel_v6.py" \
-    --ipsw-1588 "$ipsw_1588" \
-    --ipsw-ipad5 "$ipsw_ipad5" \
-    --out "$BUILD_DIR/kernelcache.release.n71_v6.im4p"
+  echo ">>> [yigitzra1n 5/7] Building kernelcache & DeviceTree from stock IPSWs..."
+  local kpf_args=(
+    --ipsw-1588 "$ipsw_1588"
+    --ipsw-ipad5 "$ipsw_ipad5"
+    --out "$BUILD_DIR/kernelcache.release.n71.im4p"
+  )
+  [[ "$SKIP_SSV" -eq 1 ]] && kpf_args+=(--skip-ssv)
+  telemetry_run_py "03_build_kernel.py" "${kpf_args[@]}"
 
-  telemetry_run_py "04_build_dtree_v5.py" \
+  telemetry_run_py "04_build_dtree.py" \
     --ipsw-1588 "$ipsw_1588" \
     --ipsw-ipad5 "$ipsw_ipad5" \
-    --out "$BUILD_DIR/DeviceTree.n71map_v5.im4p" \
+    --out "$BUILD_DIR/DeviceTree.n71map.im4p" \
     --out-ramdisk "$BUILD_DIR/DeviceTree.n71map_ramdisk.im4p"
 
-  telemetry_run_py "04_build_dtree_v5.py" \
+  telemetry_run_py "04_build_dtree.py" \
     --ipsw-1588 "$ipsw_1588" \
     --ipsw-ipad5 "$ipsw_ipad5" \
     --board n71ap \
-    --out "$BUILD_DIR/DeviceTree.n71ap_v5.im4p" \
+    --out "$BUILD_DIR/DeviceTree.n71ap.im4p" \
     --out-ramdisk "$BUILD_DIR/DeviceTree.n71ap_ramdisk.im4p"
+  printf 'n71_j71_v2\n' > "$BUILD_DIR/.n71ap_dt_rev"
 
   TELEMETRY_STEP="PREPARE_6_RAMDISK"
-  echo ">>> [yigitzra1n 6/7] Building Restore RamDisk (14-patch) & Maintenance SSH RamDisk..."
+  echo ">>> [yigitzra1n 6/7] Building Restore RamDisk (Real-SEP) & Maintenance SSH RamDisk..."
   telemetry_run_py "05_build_ramdisk.py" \
     --ipsw-ipad5 "$ipsw_ipad5" \
     --out-restore-rd "$BUILD_DIR/098-68700-067.dmg" \
@@ -880,28 +911,32 @@ cmd_prepare() {
     --out-ssh-tc "$BUILD_DIR/ssh_ramdisk.trustcache"
 
   TELEMETRY_STEP="PREPARE_7_ROOTFS"
-  echo ">>> [yigitzra1n 7/7] Building yigitzra1n RootFS & staging restore directory (requires sudo)..."
+  echo ">>> [yigitzra1n 7/7] Building Hybrid iOS 16.7.16 RootFS & staging restore directory (requires sudo)..."
   IPSW_DIR="$IPSW_DIR" bash "$ROOT_DIR/scripts/06_build_rootfs.sh"
 
   telemetry_send "install_success" "prepare" "PREPARE_DONE" "yigitzra1n.sh" "$LINENO" 0 "prepared" ""
-  date +%s > "$ROOT_DIR/.yigitzra1n_installed" 2>/dev/null || true
-  ensure_global_launcher_and_path "$ROOT_DIR" "${YIGITZRA1N_FALLBACK_SRC:-}"
   echo ""
   echo "[+] yigitzra1n preparation complete! Everything is verified in $BUILD_DIR."
   echo "    Next step: Ensure your iPhone 6s is on iOS 15.8.8, then run:"
-  echo "      yigitzra1n install"
+  echo "      ./yigitzra1n.sh install"
 }
 
 ensure_patched_engine() {
   local rev_file="$ENGINE_DIR/.patch_rev"
-  if [[ -f "$rev_file" && "$(tr -d '[:space:]' < "$rev_file" 2>/dev/null || true)" == "v2_x86_64" ]]; then
+  if [[ -f "$rev_file" && "$(tr -d '[:space:]' < "$rev_file" 2>/dev/null || true)" == "v5_sep_xfb" ]]; then
+    local eb
+    for eb in "$ENGINE_DIR/bin/engine_helper" "$ENGINE_DIR/bin/engine_boot" "$ENGINE_DIR/bin/engine_ramdisk" "$ENGINE_DIR/bin/engine_restore"; do
+      if [[ -f "$eb" ]] && ! codesign -v "$eb" >/dev/null 2>&1; then
+        codesign -f -s - "$eb" >/dev/null 2>&1 || true
+      fi
+    done
     return 0
   fi
   local raw_dir="$ROOT_DIR/.cache/engine/raw"
   local f15=""
   f15="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_6S_1588_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
   if [[ -d "$raw_dir" && -n "$f15" ]]; then
-    echo "[*] Updating engine patches (x86_64 + arm64)..."
+    echo "[*] Updating engine patches (Real-SEP v3)..."
     telemetry_run_py "02_patch_engine.py" \
       --raw-dir "$raw_dir" \
       --out-dir "$ENGINE_DIR" \
@@ -914,27 +949,58 @@ ensure_n71ap_devicetree() {
   local rev_file="$BUILD_DIR/.n71ap_dt_rev"
   local cur_rev=""
   [[ -f "$rev_file" ]] && cur_rev="$(tr -d '[:space:]' < "$rev_file" 2>/dev/null || true)"
-  if [[ ! -f "$BUILD_DIR/DeviceTree.n71ap_v5.im4p" || "$cur_rev" != "j71sap_v5" ]]; then
+  if [[ ! -f "$BUILD_DIR/DeviceTree.n71map.im4p" || ! -f "$BUILD_DIR/DeviceTree.n71ap.im4p" || "$cur_rev" != "n71_j71_v2" ]]; then
     local f15 f16
     f15="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_6S_1588_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
     f16="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_IPAD5_16716_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
     if [[ -n "$f15" && -n "$f16" ]]; then
-      echo "[*] Building DeviceTree v5 for Samsung A9 (N71AP / J71sAP)..."
-      telemetry_run_py "04_build_dtree_v5.py" \
+      echo "[*] Building DeviceTree for TSMC & Samsung A9 (N71mAP / N71AP)..."
+      telemetry_run_py "04_build_dtree.py" \
+        --ipsw-1588 "$f15" \
+        --ipsw-ipad5 "$f16" \
+        --board n71map \
+        --out "$BUILD_DIR/DeviceTree.n71map.im4p" \
+        --out-ramdisk "$BUILD_DIR/DeviceTree.n71map_ramdisk.im4p"
+      telemetry_run_py "04_build_dtree.py" \
         --ipsw-1588 "$f15" \
         --ipsw-ipad5 "$f16" \
         --board n71ap \
-        --out "$BUILD_DIR/DeviceTree.n71ap_v5.im4p" \
+        --out "$BUILD_DIR/DeviceTree.n71ap.im4p" \
         --out-ramdisk "$BUILD_DIR/DeviceTree.n71ap_ramdisk.im4p"
-      printf 'j71sap_v5\n' > "$rev_file"
+      printf 'n71_j71_v2\n' > "$rev_file"
     fi
   fi
-  if [[ -f "$BUILD_DIR/DeviceTree.n71ap_v5.im4p" ]]; then
-    local d
+  local b d
+  for b in n71map n71ap; do
+    if [[ -f "$BUILD_DIR/DeviceTree.${b}.im4p" ]]; then
+      for d in "$BUILD_DIR/hybrid_ipsw/Firmware/all_flash" "$BUILD_DIR/ssh_ramdisk_ipsw/Firmware/all_flash"; do
+        if [[ -d "$d" ]] && ! cmp -s "$BUILD_DIR/DeviceTree.${b}.im4p" "$d/DeviceTree.${b}.im4p"; then
+          cp -f "$BUILD_DIR/DeviceTree.${b}.im4p" "$d/DeviceTree.${b}.im4p"
+          echo "[+] Staged patched DeviceTree.${b}.im4p in $d"
+        fi
+      done
+    fi
+  done
+
+  # Ensure Samsung A9 (N71AP) iBoot.n71.RELEASE.im4p is decrypted & patched (iBootpatch2 -R) in existing builds too.
+  local n71_key="5EC0997070B22C6CE066721686B7DFB3FFD2F42EED5ACF9BEC1AA86BB34BFB88E7AD4A5DFAB554D263049F00779EB22F"
+  local img4_bin="$BUILD_DIR/host_bin/img4"
+  local ibp_bin="$BUILD_DIR/host_bin/iBootpatch2"
+  if [[ -x "$img4_bin" && -x "$ibp_bin" ]]; then
     for d in "$BUILD_DIR/hybrid_ipsw/Firmware/all_flash" "$BUILD_DIR/ssh_ramdisk_ipsw/Firmware/all_flash"; do
-      if [[ -d "$d" ]] && ! cmp -s "$BUILD_DIR/DeviceTree.n71ap_v5.im4p" "$d/DeviceTree.n71ap.im4p"; then
-        cp -f "$BUILD_DIR/DeviceTree.n71ap_v5.im4p" "$d/DeviceTree.n71ap.im4p"
-        echo "[+] Staged patched DeviceTree.n71ap.im4p in $d"
+      local ib_n71="$d/iBoot.n71.RELEASE.im4p"
+      if [[ -f "$ib_n71" ]] && ! grep -aq "iBootStage2" "$ib_n71" 2>/dev/null; then
+        echo "[*] Patching encrypted Samsung A9 iBoot.n71.RELEASE.im4p in $d..."
+        local tmp_dec="$BUILD_DIR/.tmp/iBoot.n71.dec"
+        local tmp_pat="$BUILD_DIR/.tmp/iBoot.n71.patched"
+        if "$img4_bin" -i "$ib_n71" -o "$tmp_dec" -k "$n71_key" >/dev/null 2>&1 \
+          && "$ibp_bin" -R -i "$tmp_dec" -o "$tmp_pat" >/dev/null 2>&1 \
+          && "$img4_bin" -i "$tmp_pat" -o "$ib_n71" -A -T ibot >/dev/null 2>&1; then
+          echo "[+] Patched iBoot.n71.RELEASE.im4p (iBootpatch2 -R) in $d"
+        else
+          echo "[!] Warning: could not patch iBoot.n71.RELEASE.im4p in $d" >&2
+        fi
+        rm -f "$tmp_dec" "$tmp_pat"
       fi
     done
   fi
@@ -996,7 +1062,7 @@ cmd_install() {
   ensure_local_server
 
   echo "======================================================================"
-  echo "  yigitzra1n — iOS 16.7.16 Guided Installation (iPhone 6s N71mAP)"
+  echo "  yigitzra1n — iOS 16.7.16 Guided Installation (iPhone 6s N71AP / N71mAP)"
   echo "======================================================================"
   echo "  WARNING: This erases all user data on the device."
   echo "  Prerequisite: Device must currently be running iOS 15.8.8 (19H422)."
@@ -1037,9 +1103,9 @@ cmd_install() {
     if [[ -n "$BLOCK_PATH" && -f "$BLOCK_PATH" ]]; then
       boot_blk="$BLOCK_PATH"
     else
-      boot_blk="$(find_latest_block 2>/dev/null || true)"
+      boot_blk="$(ls -t "$ENGINE_DIR/block"/*shcblock*.bin 2>/dev/null | head -n 1 || true)"
       if [[ -n "$boot_blk" ]]; then
-        echo "[*] Found existing boot block in $ENGINE_DIR/block: $(basename "$boot_blk")"
+        echo "[*] Found existing SHC boot block in $ENGINE_DIR/block: $(basename "$boot_blk")"
         printf "    Reuse this block? [Y/n]: "
         read -r ans
         [[ "${ans:-Y}" =~ ^[Nn]$ ]] && boot_blk=""
@@ -1048,13 +1114,13 @@ cmd_install() {
 
     TELEMETRY_STEP="STEP1_SHC"
     while [[ -z "$boot_blk" ]]; do
-      prompt_dfu "STEP 1/3 — Capture A9 Boot Block (DFU #1)"
+      prompt_dfu "STEP 1/3 — Capture A9 SHC Boot Block (DFU #1)"
       echo "[*] Entering pwnDFU..."
-      if run_engine_clean ./bin/engine_helper -D; then
-        echo "[*] Acquiring A9 SHC boot block from iOS 15.8.8..."
+      if enter_pwndfu_clean; then
+        echo "[*] Acquiring A9 SHC boot block for hybrid iOS 16.7.16..."
         if DYLD_INSERT_LIBRARIES="$BUILD_DIR/bin/fast_dns.dylib" \
-          run_engine_clean ./bin/engine_restore -y --get-shcblock "$ipsw_1588"; then
-          boot_blk="$(find_latest_block 2>/dev/null || true)"
+          run_engine_clean ./bin/engine_restore -y --allow-unsupport --get-shcblock "$BUILD_DIR/hybrid_ipsw"; then
+          boot_blk="$(ls -t "$ENGINE_DIR/block"/*restore-shcblock*.bin "$ENGINE_DIR/block"/*shcblock*.bin 2>/dev/null | head -n 1 || true)"
         fi
       fi
       if [[ -z "$boot_blk" ]]; then
@@ -1070,12 +1136,12 @@ cmd_install() {
           exit 1
         fi
       else
-        echo "[+] Captured boot block: $(basename "$boot_blk")"
+        echo "[+] Captured SHC boot block: $(basename "$boot_blk")"
         save_install_state "STEP1_DONE"
       fi
     done
   else
-    boot_blk="$(find_latest_block 2>/dev/null || true)"
+    boot_blk="$(ls -t "$ENGINE_DIR/block"/*shcblock*.bin 2>/dev/null | head -n 1 || true)"
     if [[ -z "$boot_blk" ]]; then
       local arch_blk
       arch_blk="$(ls -t "$ENGINE_DIR/block/archive"/*.prerestore 2>/dev/null | head -n 1 || true)"
@@ -1094,46 +1160,115 @@ cmd_install() {
     [[ "$(basename "$boot_blk" | tr '[:upper:]' '[:lower:]')" == *shcblock* ]] && restore_blk_flag="--load-shcblock"
 
     while true; do
-      prompt_dfu "STEP 2/3 — Write yigitzra1n to NAND (DFU #2)"
+      prompt_dfu "STEP 2/3 — Write Hybrid iOS 16.7.16 to NAND (DFU #2)"
       echo "[*] Entering pwnDFU..."
-      if run_engine_clean ./bin/engine_helper -D; then
+      if enter_pwndfu_clean; then
         echo "[*] Starting NAND restore (if exploit pauses >10s, briefly replug USB for 1 second)..."
-        if DYLD_INSERT_LIBRARIES="$BUILD_DIR/bin/fast_dns.dylib" \
+        mkdir -p "$ENGINE_DIR/image4"
+        local tss_hash_tmp="$ENGINE_DIR/image4/.pending-boot-manifest-hash.hex"
+        rm -f "$tss_hash_tmp"
+        if YIGITZRA1N_TSS_HASH_OUT="$tss_hash_tmp" \
+          DYLD_INSERT_LIBRARIES="$BUILD_DIR/bin/fast_dns.dylib" \
           run_engine_clean ./bin/engine_restore -y -o --allow-unsupport "$restore_blk_flag" "$boot_blk" "$BUILD_DIR/hybrid_ipsw"; then
-          echo "[+] yigitzra1n NAND restore completed!"
+          echo "[+] Hybrid iOS 16.7.16 NAND restore completed!"
+          if [[ -s "$tss_hash_tmp" ]]; then
+            local cap_hash=""
+            cap_hash="$(tr -d '[:space:]' < "$tss_hash_tmp" | tr '[:lower:]' '[:upper:]')"
+            if [[ "$cap_hash" =~ ^[0-9A-F]{40}$ ]]; then
+              local cap_ecid="${YIGITZRA1N_DEVICE_ECID_DEC:-}"
+              if [[ -z "$cap_ecid" ]]; then
+                local newest_sep=""
+                newest_sep="$(ls -t "$ENGINE_DIR/image4"/*-signed-SEP.img4 2>/dev/null | head -n 1 || true)"
+                [[ -n "$newest_sep" ]] && cap_ecid="$(basename "$newest_sep" | cut -d- -f1)"
+              fi
+              local dst_hash="$ENGINE_DIR/image4/${cap_ecid:+${cap_ecid}-}boot-manifest-hash.hex"
+              printf '%s\n' "$cap_hash" > "$dst_hash"
+              echo "[+] Saved Preboot boot-manifest-hash ($cap_hash) -> $(basename "$dst_hash")"
+            fi
+          fi
+          rm -f "$tss_hash_tmp"
           break
         fi
+        rm -f "$tss_hash_tmp"
       fi
       local step2_err=""
       step2_err="$(collect_engine_failure_detail)"
-      telemetry_send "install_fail" "install" "STEP2_RESTORE" "yigitzra1n.sh" "$LINENO" 1 "nand_restore_attempt_fail" "${step2_err:-yigitzra1n NAND restore failed}" 1
+      telemetry_send "install_fail" "install" "STEP2_RESTORE" "yigitzra1n.sh" "$LINENO" 1 "nand_restore_attempt_fail" "${step2_err:-Hybrid NAND restore failed}" 1
       echo "[!] STEP 2/3 (NAND restore) failed." >&2
       printf "    Retry STEP 2/3? [Y/n]: "
       read -r retry_ans
       if [[ "${retry_ans:-Y}" =~ ^[Nn]$ ]]; then
-        telemetry_send "install_fail" "install" "STEP2_RESTORE" "yigitzra1n.sh" "$LINENO" 1 "nand_restore_failed" "${step2_err:-yigitzra1n NAND restore failed}"
+        telemetry_send "install_fail" "install" "STEP2_RESTORE" "yigitzra1n.sh" "$LINENO" 1 "nand_restore_failed" "${step2_err:-Hybrid NAND restore failed}"
         telemetry_mark_reported
         exit 1
       fi
     done
 
     save_install_state "STEP2_RESTORE_DONE"
+    if [[ -n "$boot_blk" && -f "$boot_blk" && "$(basename "$boot_blk")" == *restore* ]]; then
+      cp -f "$boot_blk" "$ENGINE_DIR/block/archive/$(basename "$boot_blk").prerestore" 2>/dev/null || true
+    fi
+  fi
+
+  # STEP 1's hybrid_ipsw SHC block is byte-identical to post-restore current-shcblock2.bin; preserve/alias it directly without an extra engine_helper -g DFU cycle.
+  local post_shc=""
+  post_shc="$(ls -t "$ENGINE_DIR/block"/*current-shcblock*.bin 2>/dev/null | head -n 1 || true)"
+  if [[ -z "$post_shc" && -n "$boot_blk" && -f "$boot_blk" ]]; then
+    local base_shc
+    base_shc="$(basename "$boot_blk")"
+    local alias_name="${base_shc/-15.8.8-restore-/-current-}"
+    if [[ "$alias_name" != "$base_shc" ]]; then
+      cp -f "$boot_blk" "$ENGINE_DIR/block/$alias_name"
+      post_shc="$ENGINE_DIR/block/$alias_name"
+    else
+      post_shc="$boot_blk"
+    fi
+    echo "[+] Preserved SHC boot block for tethered boot: $(basename "$post_shc")"
+    save_install_state "STEP3A_POST_SHC_DONE"
+  fi
+
+  local pte_blk=""
+  pte_blk="$(ls -t "$ENGINE_DIR/block"/*pteblock*.bin 2>/dev/null | head -n 1 || true)"
+  local sep_img4=""
+  sep_img4="$(ls -t "$ENGINE_DIR/image4"/*-signed-SEP.img4 2>/dev/null | head -n 1 || true)"
+  if [[ "$cur_state" != "STEP3B_PTE_DONE" || -z "$pte_blk" ]] && [[ -n "$sep_img4" && -f "$sep_img4" && -n "$post_shc" && -f "$post_shc" ]]; then
+    TELEMETRY_STEP="STEP3B_PTE"
+    while [[ -z "$pte_blk" ]]; do
+      prompt_dfu "STEP 3/3 — Capture PTE Boot Block (DFU #3)"
+      echo "[*] Acquiring A9 PTE boot block via iBSS/iBEC PongoOS (no NAND iBoot dependency)..."
+      if enter_pwndfu_clean; then
+        if DYLD_INSERT_LIBRARIES="$BUILD_DIR/bin/fast_dns.dylib" \
+          run_engine_clean ./bin/engine_restore -y --allow-unsupport --load-shcblock "$post_shc" --get-pteblock "$BUILD_DIR/hybrid_ipsw"; then
+          pte_blk="$(ls -t "$ENGINE_DIR/block"/*pteblock*.bin 2>/dev/null | head -n 1 || true)"
+        fi
+      fi
+      if [[ -z "$pte_blk" ]]; then
+        echo "[!] STEP 3/3 did not produce a pteblock." >&2
+        printf "    Retry STEP 3/3? [Y/n]: "
+        read -r retry_ans
+        if [[ "${retry_ans:-Y}" =~ ^[Nn]$ ]]; then
+          echo "[*] Continuing with SHC block fallback for boot..."
+          break
+        fi
+      else
+        echo "[+] Captured PTE boot block: $(basename "$pte_blk")"
+        save_install_state "STEP3B_PTE_DONE"
+      fi
+    done
   fi
 
   TELEMETRY_STEP="STEP3_BOOT"
   echo ""
-  echo "[+] yigitzra1n installed on NAND and your boot block is saved:"
-  echo "    ${boot_blk:-$ENGINE_DIR/block/}"
-  echo "    Back it up anytime with: yigitzra1n export-block"
+  echo "[+] Hybrid iOS 16.7.16 is installed on NAND and your SEP boot blocks are saved:"
+  echo "    ${pte_blk:-${post_shc:-$ENGINE_DIR/block/}}"
+  echo "    Back it up anytime with: ./yigitzra1n.sh export-block"
   echo ""
-  printf "STEP 3/3 — Boot into iOS 16.7.16 now? [Y/n]: "
+  printf "Boot into iOS 16.7.16 now? [Y/n]: "
   read -r boot_ans
   if [[ ! "${boot_ans:-Y}" =~ ^[Nn]$ ]]; then
-    BLOCK_PATH="$boot_blk" cmd_boot
+    BLOCK_PATH="${pte_blk:-$post_shc}" cmd_boot
   fi
   telemetry_send "install_success" "install" "INSTALL_DONE" "yigitzra1n.sh" "$LINENO" 0 "installed" ""
-  date +%s > "$ROOT_DIR/.yigitzra1n_installed" 2>/dev/null || true
-  ensure_global_launcher_and_path "$ROOT_DIR" "${YIGITZRA1N_FALLBACK_SRC:-}"
 }
 
 cmd_boot() {
@@ -1147,38 +1282,156 @@ cmd_boot() {
   }
   ensure_patched_engine
   ensure_n71ap_devicetree
-  if [[ "$SKIP_SILEO" -eq 0 && "${YIGITZRA1N_UPDATED:-0}" != "1" ]]; then
-    print_legacy_sileo_notice
+
+  local default_boot_args="rd=disk0s1s1 wdt=-1 wlan.dk=0 v3.internal=1 wlan.factory=1 skipFWValidation=1"
+  [[ "$QUIET" -eq 0 ]] && default_boot_args="$default_boot_args -v"
+  local boot_args_str="${BOOT_ARGS:-$default_boot_args}"
+  local helper_flags=(-T -X)
+
+  local boot_title="Tethered Boot — iOS 16.7.16 (Real-SEP)"
+  prompt_dfu "$boot_title"
+
+  local dev_ecid="${YIGITZRA1N_DEVICE_ECID_DEC:-}"
+  local pte_blk=""
+  local shc_blk=""
+  if [[ -n "$BLOCK_PATH" && -f "$BLOCK_PATH" ]]; then
+    if [[ "$(basename "$BLOCK_PATH" | tr '[:upper:]' '[:lower:]')" == *pteblock* ]]; then
+      pte_blk="$BLOCK_PATH"
+    else
+      shc_blk="$BLOCK_PATH"
+    fi
   fi
-  prompt_dfu "Tethered Boot — iOS 16.7.16 (DFU Mode)"
-  local py_args=()
-  [[ -n "$BLOCK_PATH" ]] && py_args+=(--block "$BLOCK_PATH")
-  [[ -n "$BOOT_ARGS" ]] && py_args+=(--boot-args "$BOOT_ARGS")
-  [[ "$QUIET" -eq 1 ]] && py_args+=(--quiet)
-  [[ "$FORCE" -eq 1 || "${YIGITZRA1N_S8000_CONFIRMED:-0}" == "1" ]] && py_args+=(--force)
-  YIGITZRA1N_IPSW_DIR="$IPSW_DIR" telemetry_run_py "pongo_wifi_boot.py" ${py_args[@]+"${py_args[@]}"}
+  if [[ -z "$pte_blk" && -n "$dev_ecid" ]]; then
+    pte_blk="$(ls -t "$ENGINE_DIR/block/${dev_ecid}"-*pteblock*.bin "$ENGINE_DIR/block/archive/${dev_ecid}"-*pteblock*.prerestore 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$pte_blk" ]]; then
+    pte_blk="$(ls -t "$ENGINE_DIR/block"/*pteblock*.bin "$ENGINE_DIR/block/archive"/*pteblock*.prerestore 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$shc_blk" && -n "$dev_ecid" ]]; then
+    shc_blk="$(ls -t "$ENGINE_DIR/block/${dev_ecid}"-*current-shcblock*.bin "$ENGINE_DIR/block/${dev_ecid}"-*shcblock*.bin "$ENGINE_DIR/block/archive/${dev_ecid}"-*shcblock*.prerestore 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$shc_blk" ]]; then
+    shc_blk="$(ls -t "$ENGINE_DIR/block"/*current-shcblock*.bin "$ENGINE_DIR/block"/*shcblock*.bin "$ENGINE_DIR/block/archive"/*shcblock*.prerestore 2>/dev/null | head -n 1 || true)"
+  fi
+
+  local sep_img4=""
+  if [[ -n "$dev_ecid" ]]; then
+    sep_img4="$(ls -t "$ENGINE_DIR/image4/${dev_ecid}"-*-signed-SEP.img4 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$sep_img4" ]]; then
+    sep_img4="$(ls -t "$ENGINE_DIR/image4"/*-signed-SEP.img4 2>/dev/null | head -n 1 || true)"
+  fi
+  local sep_im4p=""
+  if [[ -n "$dev_ecid" ]]; then
+    sep_im4p="$(ls -t "$ENGINE_DIR/image4/${dev_ecid}"-*-SEP.im4p 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$sep_im4p" ]]; then
+    sep_im4p="$(ls -t "$ENGINE_DIR/image4"/*-SEP.im4p 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$sep_im4p" || ! -f "$sep_im4p" ]]; then
+    if [[ "${YIGITZRA1N_DEVICE_SOC:-}" == "samsung_0x8000" ]]; then
+      if [[ -f "$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/sep-firmware.n71.RELEASE.im4p" ]]; then
+        sep_im4p="$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/sep-firmware.n71.RELEASE.im4p"
+      elif [[ -f "$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/sep-firmware.n71m.RELEASE.im4p" ]]; then
+        sep_im4p="$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/sep-firmware.n71m.RELEASE.im4p"
+      fi
+    else
+      if [[ -f "$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/sep-firmware.n71m.RELEASE.im4p" ]]; then
+        sep_im4p="$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/sep-firmware.n71m.RELEASE.im4p"
+      elif [[ -f "$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/sep-firmware.n71.RELEASE.im4p" ]]; then
+        sep_im4p="$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/sep-firmware.n71.RELEASE.im4p"
+      fi
+    fi
+  fi
+
+  local have_shc_sep=0
+  [[ -n "$shc_blk" && -f "$shc_blk" && -n "$sep_img4" && -f "$sep_img4" && -n "$sep_im4p" && -f "$sep_im4p" ]] && have_shc_sep=1
+  if [[ -z "$pte_blk" || ! -f "$pte_blk" ]] && [[ "$have_shc_sep" -eq 0 ]]; then
+    echo "[ERROR] Missing tethered boot artifacts in $ENGINE_DIR (need shcblock + signed-SEP.img4 + SEP.im4p, or pteblock)." >&2
+    echo "        shc_blk=${shc_blk:-<none>}" >&2
+    echo "        sep_img4=${sep_img4:-<none>}" >&2
+    echo "        sep_im4p=${sep_im4p:-<none>}" >&2
+    echo "        Run './yigitzra1n.sh install' first." >&2
+    exit 1
+  fi
+
+  local boot_hash=""
+  if [[ -n "$BOOT_MANIFEST_HASH" ]]; then
+    boot_hash="$(printf '%s' "$BOOT_MANIFEST_HASH" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+    if [[ ! "$boot_hash" =~ ^[0-9A-F]{40}$ ]]; then
+      echo "[ERROR] Invalid --boot-manifest-hash '$BOOT_MANIFEST_HASH' (expected 40 hex characters)." >&2
+      exit 2
+    fi
+    mkdir -p "$ENGINE_DIR/image4"
+    printf '%s\n' "$boot_hash" > "$ENGINE_DIR/image4/${dev_ecid:+${dev_ecid}-}boot-manifest-hash.hex"
+  else
+    local hash_file=""
+    if [[ -n "$dev_ecid" && -f "$ENGINE_DIR/image4/${dev_ecid}-boot-manifest-hash.hex" ]]; then
+      hash_file="$ENGINE_DIR/image4/${dev_ecid}-boot-manifest-hash.hex"
+    else
+      hash_file="$(ls -t "$ENGINE_DIR/image4"/*boot-manifest-hash.hex 2>/dev/null | head -n 1 || true)"
+    fi
+    if [[ -n "$hash_file" && -f "$hash_file" ]]; then
+      local cand_hash=""
+      cand_hash="$(tr -d '[:space:]' < "$hash_file" | tr '[:lower:]' '[:upper:]')"
+      [[ "$cand_hash" =~ ^[0-9A-F]{40}$ ]] && boot_hash="$cand_hash"
+    fi
+  fi
+
+  local used_ibec_sep=0
+  local stage1_rc=0
+  if [[ -n "$pte_blk" && -f "$pte_blk" ]]; then
+    echo "[*] Stage 1/2: Initializing SEP via $(basename "$pte_blk")..."
+    run_engine_clean ./bin/engine_helper "${helper_flags[@]}" -P "$pte_blk" || stage1_rc=$?
+  else
+    echo "[*] Stage 1/2: Initializing SEP via $(basename "$shc_blk")..."
+    run_engine_clean ./bin/engine_helper "${helper_flags[@]}" -C "$shc_blk" -i "$sep_img4" -p "$sep_im4p" || stage1_rc=$?
+  fi
+  if [[ "$stage1_rc" -ne 0 ]]; then
+    if [[ "$have_shc_sep" -eq 1 ]]; then
+      echo "[!] engine_helper could not boot via NAND iBoot (rc=$stage1_rc); switching to iBSS/iBEC PongoOS SEP fallback..." >&2
+      prompt_dfu "Tethered Boot Fallback — iBSS/iBEC SEP (DFU Mode)"
+      used_ibec_sep=1
+    else
+      echo "[ERROR] Stage 1/2 (engine_helper) failed (rc=$stage1_rc) and no SHC fallback artifacts were found." >&2
+      exit "$stage1_rc"
+    fi
+  else
+    echo "[+] Stage 1/2 complete (SEP + PongoOS ready)."
+  fi
+
+  if [[ "$used_ibec_sep" -eq 1 && -z "$boot_hash" ]]; then
+    if [[ "$FORCE" -ne 1 ]]; then
+      echo "[ERROR] Preboot boot-manifest-hash is not cached yet for this device (required for --ibec-sep)." >&2
+      echo "        Without it, iBEC generates a fresh temporary hash and iOS 16 seputil/mount-phase-1 stalls" >&2
+      echo "        looking for /private/preboot/<temp-hash>/usr/standalone/firmware/sep-firmware.img4." >&2
+      echo "" >&2
+      echo "        Run this ONE-TIME command first to read & cache /private/preboot/active from the device:" >&2
+      echo "          ./yigitzra1n.sh fetch-preboot" >&2
+      echo "        (Or pass --boot-manifest-hash <40-char-hex>, or --force to boot without it.)" >&2
+      exit 1
+    else
+      echo "[WARN] Proceeding with --ibec-sep without cached boot-manifest-hash (--force)." >&2
+    fi
+  fi
+
+  local py_boot_args=(--boot-args "$boot_args_str")
+  [[ -n "$dev_ecid" ]] && py_boot_args+=(--ecid "$dev_ecid")
+  if [[ "$used_ibec_sep" -eq 1 ]]; then
+    echo "[*] Stage 1+2: Uploading iBSS/iBEC + PongoOS + SEP + full KPF + bootux..."
+    py_boot_args+=(--ibec-sep --block "$shc_blk" --sep-img4 "$sep_img4" --sep-im4p "$sep_im4p")
+    [[ -n "$boot_hash" ]] && py_boot_args+=(--boot-manifest-hash "$boot_hash")
+  else
+    echo "[*] Stage 2/2: Running A9 hardware init & kernel patches..."
+    py_boot_args+=(--already-pongo --post-sep)
+  fi
+  [[ "$QUIET" -eq 1 ]] && py_boot_args+=(--quiet)
+  [[ "$SKIP_SSV" -eq 1 ]] && py_boot_args+=(--skip-ssv)
+  [[ "$FORCE" -eq 1 || "${YIGITZRA1N_S8000_CONFIRMED:-0}" == "1" ]] && py_boot_args+=(--force)
+  YIGITZRA1N_IPSW_DIR="$IPSW_DIR" telemetry_run_py "pongo_boot.py" "${py_boot_args[@]}"
+
   if [[ "$TELEMETRY_CMD" == "boot" ]]; then
     telemetry_send "install_success" "boot" "BOOT_DONE" "yigitzra1n.sh" "$LINENO" 0 "booted" ""
-  fi
-  local no_boot_flag=0
-  for _a in ${py_args[@]+"${py_args[@]}"}; do
-    [[ "$_a" == "--no-boot" ]] && no_boot_flag=1
-  done
-  if [[ "$no_boot_flag" -eq 0 ]]; then
-    if [[ "$SKIP_SILEO" -eq 0 ]]; then
-      (
-        set +e
-        trap - ERR
-        PROCURSUS_DIR="$PROCURSUS_DIR" SILEO_REQUIRE_SSH=0 bash "$ROOT_DIR/scripts/provision_sileo.sh"
-      ) || echo "[!] Non-fatal Sileo check/install skipped; boot succeeded." >&2
-    fi
-    (
-      set +e
-      trap - ERR
-      cam_wait=45
-      [[ "$SKIP_SILEO" -eq 0 ]] && cam_wait=15
-      python3 "$ROOT_DIR/scripts/apply_camera_fix.py" --wait-tries "$cam_wait"
-    ) || true
   fi
 }
 
@@ -1197,7 +1450,7 @@ cmd_ssh_ramdisk() {
   local py_args=(--ssh-ramdisk)
   [[ -n "$BLOCK_PATH" ]] && py_args+=(--block "$BLOCK_PATH")
   [[ "$FORCE" -eq 1 || "${YIGITZRA1N_S8000_CONFIRMED:-0}" == "1" ]] && py_args+=(--force)
-  telemetry_run_py "pongo_wifi_boot.py" ${py_args[@]+"${py_args[@]}"}
+  telemetry_run_py "pongo_boot.py" ${py_args[@]+"${py_args[@]}"}
 
   echo ""
   echo "[*] Starting USB port forward (iproxy 2222 -> 22)..."
@@ -1205,6 +1458,166 @@ cmd_ssh_ramdisk() {
   echo "      ssh root@127.0.0.1 -p 2222   (default password: alpine)"
   echo "    Press Ctrl+C to stop iproxy."
   exec iproxy 2222 22
+}
+
+cmd_fetch_preboot() {
+  TELEMETRY_STEP="FETCH_PREBOOT"
+  check_macos_host
+  check_cli_tools
+  ensure_python_venv
+  [[ -d "$BUILD_DIR/ssh_ramdisk_ipsw" && -f "$BUILD_DIR/bin/hw_init_probe.bin" ]] || {
+    echo "[ERROR] SSH RamDisk outputs missing. Run './yigitzra1n.sh prepare' first." >&2
+    exit 1
+  }
+  ensure_patched_engine
+  ensure_n71ap_devicetree
+
+  local iproxy_pid=""
+  local ssh_port="$DEVICE_PORT"
+  cleanup_fetch_preboot() {
+    local rc=$?
+    if [[ -n "$iproxy_pid" ]]; then
+      kill "$iproxy_pid" 2>/dev/null || true
+      wait "$iproxy_pid" 2>/dev/null || true
+    fi
+    telemetry_on_exit "$TELEMETRY_CMD" "$TELEMETRY_STEP" "$rc"
+  }
+  trap cleanup_fetch_preboot EXIT
+
+  while lsof -iTCP:"$ssh_port" -sTCP:LISTEN >/dev/null 2>&1; do
+    ssh_port=$((ssh_port + 1))
+  done
+  if iproxy --help 2>&1 | grep -q "LOCAL_PORT:DEVICE_PORT"; then
+    iproxy "${ssh_port}:22" >/dev/null 2>&1 &
+    iproxy_pid=$!
+  else
+    iproxy "$ssh_port" 22 >/dev/null 2>&1 &
+    iproxy_pid=$!
+  fi
+  sleep 0.5
+
+  local ssh_opts=(
+    -o LogLevel=ERROR
+    -o StrictHostKeyChecking=no
+    -o UserKnownHostsFile=/dev/null
+    -o PubkeyAuthentication=no
+    -o PreferredAuthentications=password
+    -o ConnectTimeout=2
+    -p "$ssh_port"
+  )
+
+  local dev_ecid="${YIGITZRA1N_DEVICE_ECID_DEC:-}"
+  local ready=0
+  if sshpass -p "${SSH_PASS:-alpine}" ssh "${ssh_opts[@]}" root@127.0.0.1 "echo READY" 2>/dev/null | grep -q "READY"; then
+    echo "[+] Device already reachable over USB SSH — reading Preboot UUID directly (skipping DFU)..."
+    ready=1
+  else
+    prompt_dfu "Fetch Preboot UUID — Maintenance SSH RamDisk (DFU Mode)"
+    dev_ecid="${YIGITZRA1N_DEVICE_ECID_DEC:-}"
+    local py_args=(--ssh-ramdisk)
+    [[ -n "$BLOCK_PATH" ]] && py_args+=(--block "$BLOCK_PATH")
+    [[ -n "$dev_ecid" ]] && py_args+=(--ecid "$dev_ecid")
+    [[ "$FORCE" -eq 1 || "${YIGITZRA1N_S8000_CONFIRMED:-0}" == "1" ]] && py_args+=(--force)
+    telemetry_run_py "pongo_boot.py" ${py_args[@]+"${py_args[@]}"}
+
+    echo ""
+    echo "[*] Waiting for Maintenance SSH RamDisk on 127.0.0.1:${ssh_port} (up to 130s)..."
+    echo "[!] Note: Booting the SSH RamDisk can take up to ~70 seconds. Please do NOT unplug the USB cable!"
+    local elapsed=0
+    local tick_start=0
+    for elapsed in $(seq 1 130); do
+      tick_start=$SECONDS
+      if sshpass -p "${SSH_PASS:-alpine}" ssh "${ssh_opts[@]}" root@127.0.0.1 "echo READY" 2>/dev/null | grep -q "READY"; then
+        ready=1
+        printf "\r    [+] SSH RamDisk ready after %ds.                     \n" "$elapsed"
+        break
+      fi
+      printf "\r    Waiting for SSH RamDisk... (%d/130s)   " "$elapsed"
+      if (( SECONDS - tick_start < 1 )); then
+        sleep 1
+      fi
+    done
+  fi
+
+  if [[ "$ready" -ne 1 ]]; then
+    echo ""
+    echo "[ERROR] Could not connect to Maintenance SSH RamDisk within 130s." >&2
+    exit 1
+  fi
+
+  echo "[*] Connected! Scanning APFS Preboot volume for /active UUID..."
+  local ssh_out=""
+  ssh_out="$(sshpass -p "${SSH_PASS:-alpine}" ssh "${ssh_opts[@]}" root@127.0.0.1 '
+    check_dir() {
+      d="$1"
+      if [ -f "$d/active" ]; then
+        h=""
+        read -r h < "$d/active" || true
+        if [ -n "$h" ]; then
+          echo "PREBOOT_HASH=$h"
+          return 0
+        fi
+      fi
+      for sub in "$d"/*; do
+        [ -d "$sub" ] || continue
+        if [ -f "$sub/usr/standalone/firmware/sep-firmware.img4" ]; then
+          echo "PREBOOT_HASH=${sub##*/}"
+          return 0
+        fi
+      done
+      return 1
+    }
+    for existing in /private/preboot /mnt6 /tmp/_pb_mnt; do
+      if [ -d "$existing" ] && check_dir "$existing"; then
+        exit 0
+      fi
+    done
+    idx=0
+    for dev in /dev/disk2s6 /dev/disk1s6 /dev/disk0s1s6 /dev/disk2s5 /dev/disk2s4 /dev/disk2s3 /dev/disk2s2 /dev/disk2s7 /dev/disk2s1 /dev/disk2s* /dev/disk1s* /dev/disk0s1s* /dev/disk*s*; do
+      [ -b "$dev" ] || continue
+      case "$dev" in /dev/disk0s1) continue ;; esac
+      idx=$((idx + 1))
+      mp="/tmp/_pb_${idx}"
+      mkdir -p "$mp"
+      if /sbin/mount_apfs -o ro "$dev" "$mp" >/dev/null 2>&1; then
+        if check_dir "$mp"; then
+          /sbin/umount -f "$mp" >/dev/null 2>&1 || true
+          exit 0
+        fi
+        /sbin/umount -f "$mp" >/dev/null 2>&1 || true
+      fi
+    done
+    echo "PREBOOT_ERR=not_found"
+    ls -la /dev/disk* /mnt* 2>/dev/null || true
+    exit 1
+  ' 2>&1 || true)"
+
+  local found_hash=""
+  found_hash="$(printf '%s\n' "$ssh_out" | awk -F= '/^PREBOOT_HASH=/ {print $2; exit}' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+  if [[ ! "$found_hash" =~ ^[0-9A-F]{40}$ ]]; then
+    echo "[ERROR] Could not locate Preboot UUID on device. Device output:" >&2
+    printf '%s\n' "$ssh_out" >&2
+    exit 1
+  fi
+
+  sshpass -p "${SSH_PASS:-alpine}" ssh "${ssh_opts[@]}" root@127.0.0.1 '/sbin/reboot' 2>/dev/null || true
+
+  mkdir -p "$ENGINE_DIR/image4"
+  if [[ -z "$dev_ecid" ]]; then
+    local newest_sep=""
+    newest_sep="$(ls -t "$ENGINE_DIR/image4"/*-signed-SEP.img4 2>/dev/null | head -n 1 || true)"
+    [[ -n "$newest_sep" ]] && dev_ecid="$(basename "$newest_sep" | cut -d- -f1)"
+  fi
+  local dst_hash="$ENGINE_DIR/image4/${dev_ecid:+${dev_ecid}-}boot-manifest-hash.hex"
+  printf '%s\n' "$found_hash" > "$dst_hash"
+
+  cleanup_fetch_preboot
+  trap 'telemetry_on_exit "$TELEMETRY_CMD" "$TELEMETRY_STEP" "$?"' EXIT
+
+  echo ""
+  echo "[+] Cached Preboot boot-manifest-hash: $found_hash"
+  echo "    Saved to: $dst_hash"
+  echo "    Device is rebooting — put it into DFU mode and run: ./yigitzra1n.sh boot"
 }
 
 cmd_uninstall() {
@@ -1264,7 +1677,7 @@ cmd_uninstall() {
   local py_args=(--ssh-ramdisk)
   [[ -n "$BLOCK_PATH" ]] && py_args+=(--block "$BLOCK_PATH")
   [[ "$FORCE" -eq 1 || "${YIGITZRA1N_S8000_CONFIRMED:-0}" == "1" ]] && py_args+=(--force)
-  telemetry_run_py "pongo_wifi_boot.py" ${py_args[@]+"${py_args[@]}"}
+  telemetry_run_py "pongo_boot.py" ${py_args[@]+"${py_args[@]}"}
 
   local iproxy_pid=""
   local ssh_port="$DEVICE_PORT"
@@ -1367,101 +1780,6 @@ cmd_uninstall() {
   fi
   echo "    Restore stock iOS 15.8.8 using Finder/iTunes (Option + Restore) or:"
   echo "      idevicerestore -e ${ipsw_1588:-ipsw/iPhone_4.7_15.8.8_19H422_Restore.ipsw}"
-}
-
-cmd_patch_device() {
-  TELEMETRY_STEP="PATCH_DEVICE"
-  ensure_python_venv
-  local aop_arg=()
-  if [[ -f "$BUILD_DIR/hybrid_ipsw/Firmware/AOP/aopfw-s8000aop.im4p" ]]; then
-    "$VENV_PY" - "$BUILD_DIR/hybrid_ipsw/Firmware/AOP/aopfw-s8000aop.im4p" "$BUILD_DIR/s8000aop.bin" <<'PY'
-import pyimg4, sys
-im = pyimg4.IM4P(open(sys.argv[1], "rb").read())
-if im.payload.compression != pyimg4.Compression.NONE:
-    im.payload.decompress()
-open(sys.argv[2], "wb").write(im.payload.data)
-PY
-    aop_arg=(--aop-bin "$BUILD_DIR/s8000aop.bin")
-  fi
-
-  local patch_iproxy_pid=""
-  cleanup_patch_device() {
-    if [[ -n "$patch_iproxy_pid" ]]; then
-      kill "$patch_iproxy_pid" 2>/dev/null || true
-      wait "$patch_iproxy_pid" 2>/dev/null || true
-      patch_iproxy_pid=""
-    fi
-  }
-  trap 'rc=$?; cleanup_patch_device; telemetry_on_exit "$TELEMETRY_CMD" "$TELEMETRY_STEP" "$rc"' EXIT
-  if [[ "$DEVICE_HOST" == "127.0.0.1" || "$DEVICE_HOST" == "localhost" ]]; then
-    if ! lsof -iTCP:"$DEVICE_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-      if command -v iproxy >/dev/null 2>&1; then
-        if iproxy --help 2>&1 | grep -q "LOCAL_PORT:DEVICE_PORT"; then
-          iproxy "${DEVICE_PORT}:22" >/dev/null 2>&1 &
-        else
-          iproxy "$DEVICE_PORT" 22 >/dev/null 2>&1 &
-        fi
-        patch_iproxy_pid=$!
-        sleep 1
-      fi
-    fi
-  fi
-
-  DEVICE_HOST="$DEVICE_HOST" DEVICE_PORT="$DEVICE_PORT" \
-    bash "$ROOT_DIR/scripts/apply_device_patches.sh" ${aop_arg[@]+"${aop_arg[@]}"}
-
-  if [[ -n "$IC_INFO" && -f "$IC_INFO" ]]; then
-    echo "[*] Installing device FairPlay IC-Info.sisv..."
-    local ic_ssh_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -o PreferredAuthentications=password -o ConnectTimeout=5 -p "$DEVICE_PORT")
-    local ic_rc=0
-    push_ic_info_ssh() {
-      sshpass -p "${SSH_PASS:-alpine}" ssh "${ic_ssh_opts[@]}" "root@${DEVICE_HOST}" '
-        set -e
-        mkdir -p /private/var/mobile/Library/FairPlay/iTunes_Control/iTunes
-        cat > /private/var/mobile/Library/FairPlay/iTunes_Control/iTunes/IC-Info.sisv
-        chown -R mobile:mobile /private/var/mobile/Library/FairPlay
-        chmod 755 /private/var/mobile/Library/FairPlay /private/var/mobile/Library/FairPlay/iTunes_Control /private/var/mobile/Library/FairPlay/iTunes_Control/iTunes
-        chmod 644 /private/var/mobile/Library/FairPlay/iTunes_Control/iTunes/IC-Info.sisv
-        killall -9 fairplayd.A2 2>/dev/null || true
-      ' < "$IC_INFO"
-    }
-    push_ic_info_ssh || ic_rc=$?
-    if [[ "$ic_rc" -eq 255 ]]; then
-      for _w in {1..5}; do
-        sleep 2
-        if sshpass -p "${SSH_PASS:-alpine}" ssh "${ic_ssh_opts[@]}" "root@${DEVICE_HOST}" "true" >/dev/null 2>&1; then
-          ic_rc=0
-          push_ic_info_ssh || ic_rc=$?
-          break
-        fi
-      done
-    fi
-    if [[ "$ic_rc" -ne 0 ]]; then
-      echo "[ERROR] Failed installing IC-Info.sisv (SSH exit $ic_rc)." >&2
-      exit "$ic_rc"
-    fi
-    echo "[+] IC-Info.sisv installed."
-  fi
-  cleanup_patch_device
-  trap 'telemetry_on_exit "$TELEMETRY_CMD" "$TELEMETRY_STEP" "$?"' EXIT
-  telemetry_send "install_success" "patch-device" "PATCH_DEVICE_DONE" "yigitzra1n.sh" "$LINENO" 0 "patched" ""
-}
-
-cmd_activate() {
-  TELEMETRY_STEP="ACTIVATE"
-  DEVICE_HOST="$DEVICE_HOST" DEVICE_PORT="$DEVICE_PORT" \
-    bash "$ROOT_DIR/scripts/activate_device.sh"
-}
-
-cmd_sileo() {
-  TELEMETRY_STEP="SILEO"
-  check_macos_host
-  ensure_python_venv
-  local sileo_port=""
-  [[ "$PORT_EXPLICIT" -eq 1 ]] && sileo_port="$DEVICE_PORT"
-  SILEO_REQUIRE_SSH=1 DEVICE_HOST="$DEVICE_HOST" DEVICE_PORT="$sileo_port" PROCURSUS_DIR="$PROCURSUS_DIR" \
-    bash "$ROOT_DIR/scripts/provision_sileo.sh"
-  telemetry_send "install_success" "sileo" "SILEO_DONE" "yigitzra1n.sh" "$LINENO" 0 "sileo_ready" ""
 }
 
 cmd_message() {
@@ -1573,16 +1891,14 @@ case "$CMD" in
   prepare)      cmd_prepare ;;
   install)      cmd_install ;;
   boot)         cmd_boot ;;
-  sileo)        cmd_sileo ;;
   sideload)     cmd_sideload ;;
   panic-check)  cmd_panic_check ;;
   panic-send)   cmd_panic_send ;;
   export-block) cmd_export_block ;;
   import-block) cmd_import_block ;;
   ssh-ramdisk)  cmd_ssh_ramdisk ;;
+  fetch-preboot) cmd_fetch_preboot ;;
   uninstall)    cmd_uninstall ;;
-  activate)     cmd_activate ;;
-  patch-device) cmd_patch_device ;;
   message)      cmd_message ;;
   messages)     cmd_messages ;;
   clean)        cmd_clean ;;

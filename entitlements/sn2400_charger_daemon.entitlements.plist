@@ -8,6 +8,8 @@
 	<true/>
 	<key>com.apple.gasgauge.user-access-device</key>
 	<true/>
+	<key>com.apple.private.iokit.rootdomain-set-property</key>
+	<true/>
 	<key>com.apple.private.security.no-sandbox</key>
 	<true/>
 	<key>com.apple.security.iokit-user-client-class</key>

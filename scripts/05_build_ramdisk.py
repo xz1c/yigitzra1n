@@ -18,20 +18,8 @@ os.environ.setdefault("TMPDIR", str(_DEFAULT_TMP))
 tempfile.tempdir = str(_DEFAULT_TMP)
 
 RESTORED_EXTERNAL_PATCHES = [
-    (0x0177D0, "f44fbea9fd7b01a9", "00008052c0035fd6", "await_provisioning_mesa -> return 0"),
-    (0x026B24, "ff0305d1fc6f11a9", "20008052c0035fd6", "newfs_apfs skip Data Protection (-P) flag"),
-    (0x026C98, "5ff00294", "00008052", "create_protected_filesystems skip MKBKeyBagCreateSystem"),
-    (0x02AD64, "2fe00294", "00008052", "fixup_var skip MKBKeyBagCreateSystem"),
-    (0x02AD8C, "81da0294", "00008052", "fixup_var skip MKBKeyBagCreateBackup"),
     (0x030558, "fc6fbca9f65701a9", "00008052c0035fd6", "install_root_hash -> return 0"),
     (0x035E7C, "f3020034", "17000014", "seal_system_volume skip apfs_sealvolume"),
-    (0x03F180, "f44fbea9fd7b01a9", "00008052c0035fd6", "ramrod_device_has_baseband -> return 0"),
-    (0x047038, "fd7bbfa9fd030091", "00008052c0035fd6", "ramrod_device_has_sep -> return 0"),
-    (0x065050, "ff0301d1f65701a9", "00008052c0035fd6", "RestoredFDRSaveData -> return 0"),
-    (0x0651E0, "fc6fbda9f44f01a9", "00008052c0035fd6", "RestoredFDRVerifySealedManifest -> return 0"),
-    (0x065494, "f657bda9f44f01a9", "00008052c0035fd6", "RestoredFDRAutoChallengeClaim -> return 0"),
-    (0x06553C, "ff4301d1f85f01a9", "00008052c0035fd6", "RestoredFDRPrepare #1 -> return 0"),
-    (0x065674, "ff4302d1fc6f03a9", "00008052c0035fd6", "RestoredFDRPrepare #2 -> return 0"),
 ]
 
 ALPINE_SHA512 = "$6$V7qMYJaNbVKOeh4P$iybXGZgLR3X57uggElv.cYndy9mDF0fKvu6NB57tb3Krbo/eE6/tP7.Vvf04JZ2Ni2/0x1Wwy0NaUrrEYZPpz0"
@@ -236,6 +224,12 @@ def configure_procursus_users_and_shells(jb_root: Path) -> None:
     shells_path.write_text("\n".join(existing) + "\n", encoding="utf-8")
 
 def build_restore_ramdisk(raw_rd: bytes, raw_tc: bytes, out_rd: Path, out_tc: Path) -> None:
+    bb_patcher = ROOT_DIR / "build/bin/bbupdaterpatch_n71"
+    if not bb_patcher.is_file():
+        raise FileNotFoundError(
+            f"Missing compiled bbupdaterpatch_n71 binary at {bb_patcher}. Run ./scripts/build_all.sh first."
+        )
+
     with tempfile.TemporaryDirectory(prefix="rd_restore_") as tmp_s:
         tmp = Path(tmp_s)
         dmg = tmp / "rd_erase.dmg"
@@ -247,10 +241,21 @@ def build_restore_ramdisk(raw_rd: bytes, raw_tc: bytes, out_rd: Path, out_tc: Pa
             assert re_path.is_file(), f"Missing {re_path}"
             local_re = tmp / "restored_external"
             shutil.copy2(re_path, local_re)
-            cdhash = patch_restored_external(local_re)
+            cdhash_re = patch_restored_external(local_re)
             re_path.unlink()
             shutil.copy2(local_re, re_path)
             os.chmod(re_path, 0o755)
+
+            tel_path = mnt / "usr/lib/libTelephonyUtilDynamic.dylib"
+            assert tel_path.is_file(), f"Missing {tel_path}"
+            local_tel_in = tmp / "libTelephonyUtilDynamic.in.dylib"
+            local_tel_out = tmp / "libTelephonyUtilDynamic.dylib"
+            shutil.copy2(tel_path, local_tel_in)
+            subprocess.run([str(bb_patcher), str(local_tel_in), str(local_tel_out)], check=True)
+            cdhash_tel = sign_binary(local_tel_out, None)
+            tel_path.unlink()
+            shutil.copy2(local_tel_out, tel_path)
+            os.chmod(tel_path, 0o755)
         finally:
             detach_dmg(mnt)
 
@@ -258,13 +263,16 @@ def build_restore_ramdisk(raw_rd: bytes, raw_tc: bytes, out_rd: Path, out_tc: Pa
         out_rd.parent.mkdir(parents=True, exist_ok=True)
         out_rd.write_bytes(rd_im4p.output())
 
-        new_tc_raw = append_to_trustcache_v1(raw_tc, [cdhash])
+        new_tc_raw = append_to_trustcache_v1(raw_tc, [cdhash_re, cdhash_tel])
         tc_im4p = pyimg4.IM4P(fourcc="rtsc", payload=new_tc_raw)
         out_tc.parent.mkdir(parents=True, exist_ok=True)
         out_tc.write_bytes(tc_im4p.output())
 
         print(f"[+] Built Restore RamDisk   : {out_rd} ({out_rd.stat().st_size} B)")
-        print(f"[+] Built Restore TrustCache: {out_tc} (cdhash={cdhash.hex()})")
+        print(
+            f"[+] Built Restore TrustCache: {out_tc} "
+            f"(restored_external={cdhash_re.hex()}, libTelephonyUtilDynamic={cdhash_tel.hex()})"
+        )
 
 def extract_deb_to(deb_path: Path, dest_dir: Path, zstd_bin: str) -> None:
     deb_abs = deb_path.resolve()

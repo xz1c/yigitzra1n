@@ -11,35 +11,73 @@ from pathlib import Path
 import pyimg4
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
+HOST_BIN_DIR = ROOT_DIR / "tools/host_bin" if (ROOT_DIR / "tools/host_bin").is_dir() else ROOT_DIR / "build/host_bin"
+
+SEP_LESS_PATCH_OFFSETS = {
+    0x1B86C64,
+    0x1B8EF34,
+    0x1B8EFBC,
+    0x1B8F8FC,
+    0x1B8F998,
+    0x1B95A38,
+    0x1B95A80,
+    0x1B9959C,
+    0x1B9B484,
+    0x1BB11B0,
+    0x1DF08F8,
+    0x0656E88,
+}
+LATE_SKIP_OFFSETS = set()
+APFS_SSV_LIVEFS_PATCHES = [
+    (
+        0x1C9B364,
+        "fb4b42f9",
+        "20000014",
+        "APFS bypass root_snapshot selection (always branch to livefs 0x1c9b3e4)",
+    ),
+    (
+        0x1C9B3EC,
+        "a8062837",
+        "1f2003d5",
+        "APFS root_livefs_patch (allow live fs root on RELEASE build)",
+    ),
+    (
+        0x1CA04F4,
+        "a80e0051",
+        "cb000014",
+        "APFS personalized_root_hash_patch (bypass on-disk root hash check)",
+    ),
+]
 
 BASE_KERNEL_PATCHES = [
     (0x05A2948, "609243f918feff97", "7f7a04b997ffff17", "XNU proc_prepareexit RequireSuccess bypass"),
     (0x0656E88, "e0630591", "80920391", "bindfs_mount f_mntonname bypass"),
     (0x09E4090, "53656e73", "58656e73", "Disable incompatible sensor match string #1"),
     (0x0B5C210, "0053656e", "0058656e", "Disable incompatible sensor match string #2"),
-    (0x15743FC, "ff4301d1f85f01a9", "20008052c0035fd6", "AppleHDQGasGaugeControl patch #1"),
-    (0x15745DC, "ff4301d1f65702a9", "00008052c0035fd6", "AppleHDQGasGaugeControl patch #2"),
-    (0x157CDEC, "ff8300d1fd7b01a9", "00008052c0035fd6", "AppleHDQGasGaugeControl patch #3"),
-    (0x15E6D24, "37180034", "1f2003d5", "AppleARMPMU / gas-gauge check bypass"),
-    (0x1B86C64, "c8000035", "1f2003d5", "AppleBCMWLANCore Wi-Fi patch #1"),
-    (0x1B8EF34, "7a940094", "1f2003d5", "AppleBCMWLANCore Wi-Fi patch #2"),
-    (0x1B8EFBC, "58940094", "1f2003d5", "AppleBCMWLANCore Wi-Fi patch #3"),
-    (0x1B8F8FC, "08920094", "1f2003d5", "AppleBCMWLANCore Wi-Fi patch #4"),
-    (0x1B8F998, "e1910094", "1f2003d5", "AppleBCMWLANCore Wi-Fi patch #5"),
-    (0x1B95A38, "68010035", "1f2003d5", "AppleBCMWLANCore Wi-Fi patch #6"),
-    (0x1B95A80, "e0d4ff97", "00008052", "AppleBCMWLANCore Wi-Fi patch #7"),
-    (0x1B9959C, "e8b380b9", "c80080d2", "AppleBCMWLANCore Wi-Fi patch #8"),
-    (0x1B9B484, "26630094", "1f2003d5", "AppleBCMWLANCore Wi-Fi patch #9"),
+    (0x15743FC, "ff4301d1f85f01a9", "20008052c0035fd6", "AppleMultitouchN1SPI power_ldo/power_ana bypass #1"),
+    (0x15745DC, "ff4301d1f65702a9", "00008052c0035fd6", "AppleMultitouchN1SPI power_ldo/power_ana bypass #2"),
+    (0x157CDEC, "ff8300d1fd7b01a9", "00008052c0035fd6", "AppleMultitouchN1SPI HBPP/prox check bypass #3"),
+    (0x15E6D24, "37180034", "1f2003d5", "AppleHDQGasGaugeControl check bypass"),
+    (0x1B86C64, "c8000035", "1f2003d5", "AppleSEPKeyStore SEP-less patch #1 (effaceable delete)"),
+    (0x1B8EF34, "7a940094", "1f2003d5", "AppleSEPKeyStore SEP-less patch #2 (sks endpoint)"),
+    (0x1B8EFBC, "58940094", "1f2003d5", "AppleSEPKeyStore SEP-less patch #3 (sks endpoint)"),
+    (0x1B8F8FC, "08920094", "1f2003d5", "AppleSEPKeyStore SEP-less patch #4 (AppleSEPManager match)"),
+    (0x1B8F998, "e1910094", "1f2003d5", "AppleSEPKeyStore SEP-less patch #5 (sep-endpoint,sks)"),
+    (0x1B95A38, "68010035", "1f2003d5", "AppleSEPKeyStore SEP-less patch #6 (special bag)"),
+    (0x1B95A80, "e0d4ff97", "00008052", "AppleSEPKeyStore SEP-less patch #7 (skip sks_create_bag)"),
+    (0x1B9959C, "e8b380b9", "c80080d2", "AppleSEPKeyStore SEP-less patch #8 (fake keybag handle #6)"),
+    (0x1B9B484, "26630094", "1f2003d5", "AppleSEPKeyStore SEP-less patch #9 (switch domain)"),
     (
         0x1BB11B0,
         "e9ad00f029e1613989040034f40301aaf6ad00f0d57648b9",
         "f40301aac8008052e80300b968008052e80700b90e000014",
-        "AppleBCMWLANCore Wi-Fi patch #10",
+        "AppleSEPKeyStore SEP-less patch #10 (fake BAG1 locker)",
     ),
     (0x1C9B2DC, "480e0037", "1f2003d5", "apfs.kext handle_mount unencrypted volume allow"),
-    (0x1DB1C94, "800000b4", "1f2003d5", "AppleKeyStore / AMFI SEP-less patch #1"),
-    (0x1DB1D98, "680240f9084140f9", "0000805206000014", "AppleKeyStore / AMFI SEP-less patch #2"),
-    (0x1DF08F8, "ff0302d1fa6703a9", "000080d2c0035fd6", "AppleKeyStore / AMFI SEP-less patch #3"),
+    (0x1DB1C94, "800000b4", "1f2003d5", "AppleOLYHALPortInterfacePCIe Wi-Fi function-reg_on bypass #1"),
+    (0x1DB1D98, "680240f9084140f9", "0000805206000014", "AppleOLYHALPortInterfacePCIe Wi-Fi setPowerEnable NULL guard #2"),
+    (0x1DF08F8, "ff0302d1fa6703a9", "000080d2c0035fd6", "AppleCredentialManager SEP-less bypass"),
     (0x2329258, "40050034", "36000014", "IOWatchdog disable"),
 ]
 
@@ -73,6 +111,18 @@ LATE_KERNEL_PATCHES = [
         "a0030054",
         "1d000014",
         "AppleSEPManager sleep power-gate bypass (skip 5s SEP timeout panic)",
+    ),
+    (
+        0x07E1E00,
+        "ff0301d1f65701a9",
+        "00008052c0035fd6",
+        "IOPMrootDomain::checkSleepAllowed force 0 (prevent S2R deep sleep on tethered A9)",
+    ),
+    (
+        0x15EAF60,
+        "97260094",
+        "b5260094",
+        "AppleARMPMU Site4: handleUpdateRegistry use externalConnected() instead of adapterInfo() (unblock _smoothSOC rise)",
     ),
 ]
 
@@ -215,8 +265,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ipsw-1588", required=True, help="Stock iPhone 6s 15.8.8 IPSW")
     ap.add_argument("--ipsw-ipad5", required=True, help="Stock iPad 5 16.7.16 IPSW")
-    ap.add_argument("--out", required=True, help="Output IM4P path (e.g. build/kernelcache.release.n71_v6.im4p)")
+    ap.add_argument("--out", required=True, help="Output IM4P path (e.g. build/kernelcache.release.n71.im4p)")
     ap.add_argument("--board", choices=["n71m", "n71"], default="n71m")
+    ap.add_argument("--skip-ssv", action="store_true", help="Statically embed APFS SSV-skip livefs patches (runtime boot --skip-ssv works either way)")
     args = ap.parse_args()
 
     kc15_member = "kernelcache.release.n71"
@@ -224,7 +275,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="kc16_v6_") as tmp_s:
         tmp = Path(tmp_s)
-        print(f"[1/6] Extracting {kc16_member} (16.7.16) and {kc15_member} (15.8.8)...")
+        print(f"[1/8] Extracting {kc16_member} (16.7.16) and {kc15_member} (15.8.8)...")
         fourcc, desc, extra, kc16_raw = extract_kernel_from_ipsw(Path(args.ipsw_ipad5), kc16_member)
         _, _, _, kc15_raw = extract_kernel_from_ipsw(Path(args.ipsw_1588), kc15_member)
         assert extra and len(extra) == 49152, f"Expected 49152-byte KPP extra, got {len(extra) if extra else 0}"
@@ -232,14 +283,15 @@ def main() -> None:
         kc15_dec = tmp / "kc15.dec"
         kc15_dec.write_bytes(kc15_raw)
 
-        print(f"[2/6] Applying {len(BASE_KERNEL_PATCHES)} base v1..v4 patches + AppleMultitouchSPIC1F15 personality...")
+        print(f"[2/8] Applying {len(BASE_KERNEL_PATCHES) - len(SEP_LESS_PATCH_OFFSETS)} hardware/Wi-Fi base patches (SEP-less bypasses omitted) + AppleMultitouchSPIC1F15 personality...")
         buf = bytearray(kc16_raw)
-        apply_patches(buf, BASE_KERNEL_PATCHES)
+        active_base = [p for p in BASE_KERNEL_PATCHES if p[0] not in SEP_LESS_PATCH_OFFSETS]
+        apply_patches(buf, active_base)
         patch_multitouch_prelink_xml(buf)
         kc_base = tmp / "kc16_base.dec"
         kc_base.write_bytes(buf)
 
-        print("[3/6] Relinking AppleCS35L19Amp (speaker/Taptic) from 15.8.8 -> 16.7.16 (in-place)...")
+        print("[3/8] Relinking AppleCS35L19Amp (speaker/Taptic) from 15.8.8 -> 16.7.16 (in-place)...")
         kc_cs35 = tmp / "kc16_cs35.dec"
         subprocess.run(
             [
@@ -254,7 +306,7 @@ def main() -> None:
             check=True,
         )
 
-        print("[4/6] Relinking AppleCS42L71Audio (audio/mic) from 15.8.8 -> 16.7.16 (in-place)...")
+        print("[4/8] Relinking AppleCS42L71Audio (audio/mic) from 15.8.8 -> 16.7.16 (in-place)...")
         kc_cs42 = tmp / "kc16_cs42.dec"
         subprocess.run(
             [
@@ -269,11 +321,40 @@ def main() -> None:
             check=True,
         )
 
-        print("[5/6] Applying AppleARMPMU Site1/2/3, AOP v6, and AppleSEPManager sleep power-gate bypass...")
-        final_buf = bytearray(kc_cs42.read_bytes())
-        apply_patches(final_buf, LATE_KERNEL_PATCHES)
+        print("[5/8] Grafting native 20H392 Mav13 PCIe baseband kexts (N71 + PCI + MAVControl + MAVPDP + D2255 GPIO)...")
+        kc_bb = tmp / "kc16_bb.dec"
+        subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_DIR / "relink_baseband_mav13.py"),
+                "--kc-dst", str(kc_cs42),
+                "--out", str(kc_bb),
+            ],
+            check=True,
+        )
 
-        print("[6/6] Packing LZSS IM4P with 49152-byte KPP extra and verifying round-trip...")
+        print("[6/8] Applying proven v1.21 AppleARMPMU Site1/2/3 (num-docks==0 guard) & AOP v6 patches...")
+        aop_buf = bytearray(kc_bb.read_bytes())
+        active_late = [p for p in LATE_KERNEL_PATCHES if p[0] not in LATE_SKIP_OFFSETS]
+        apply_patches(aop_buf, active_late)
+        kc_aop = tmp / "kc16_aop.dec"
+        kc_aop.write_bytes(aop_buf)
+
+        print("[7/8] Applying Kernel64Patcher (-e -h: SSV seal & iOS 16 root-hash bypass)...")
+        kc_k64 = tmp / "kc16_k64.dec"
+        subprocess.run(
+            [str(HOST_BIN_DIR / "Kernel64Patcher"), str(kc_aop), str(kc_k64), "-e", "-h"],
+            check=True,
+        )
+
+        final_buf = bytearray(kc_k64.read_bytes())
+        if args.skip_ssv:
+            print("[8/8] Applying targeted APFS livefs/root-hash patches (--skip-ssv static)...")
+            apply_patches(final_buf, APFS_SSV_LIVEFS_PATCHES)
+        else:
+            print("[8/8] Keeping dynamic APFS SSV hooks (default boot mounts livefs R/W; pass '--sealed-ssv' for sealed snapshot)...")
+
+        print("[+] Packing LZSS IM4P with 49152-byte KPP extra and verifying round-trip...")
         out_im4p = pyimg4.IM4P(fourcc=fourcc, description=desc, payload=bytes(final_buf))
         out_im4p.payload.extra = extra
         out_im4p.payload.compress(pyimg4.Compression.LZSS)

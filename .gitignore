@@ -3,8 +3,11 @@
 __pycache__/
 *.pyc
 .venv/
+.venv*/
 .cache/
+.cache*/
 build/
+build*/
 out/
 work/
 ipsw/*.ipsw
@@ -21,6 +24,7 @@ ipsw/*.part
 *.tar.zst
 *.zip
 *.log
+*.ips
 *.sisv
 *pteblock*.bin
 *shcblock*.bin

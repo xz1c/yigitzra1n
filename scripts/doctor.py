@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""yigitzra1n doctor — host environment, build artifacts, and USB iOS device checks."""
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ import sys
 import time
 from pathlib import Path
 
-
 def sha256_short(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -23,7 +21,6 @@ def sha256_short(path: Path) -> str:
                 break
             h.update(chunk)
     return h.hexdigest()[:16]
-
 
 def which_bin(name: str, extra_dirs: tuple[str, ...] = ("/opt/homebrew/bin", "/usr/local/bin")) -> str:
     found = shutil.which(name)
@@ -35,7 +32,6 @@ def which_bin(name: str, extra_dirs: tuple[str, ...] = ("/opt/homebrew/bin", "/u
             return str(cand)
     return ""
 
-
 def run_cmd(cmd: list[str], timeout: float = 3.0) -> tuple[int, str, str]:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -44,7 +40,6 @@ def run_cmd(cmd: list[str], timeout: float = 3.0) -> tuple[int, str, str]:
         return 124, "", "timeout"
     except Exception as exc:
         return 127, "", str(exc)
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="yigitzra1n environment & device doctor")
@@ -82,10 +77,9 @@ def main() -> int:
         print(f"  [INFO] {msg}")
 
     print("======================================================================")
-    print("  yigitzra1n doctor — Host, Toolchain & Device Diagnostics")
+    print("  yigitzra1n doctor (v2.0) — Host, Toolchain & Device Diagnostics")
     print("======================================================================")
 
-    # 1. Host OS & paths
     print("\n[1] Host & Working Directory")
     if platform.system() != "Darwin":
         p_fail(f"Unsupported OS: {platform.system()} (macOS required)")
@@ -97,12 +91,13 @@ def main() -> int:
     check_path = args.caller_pwd or str(root)
     if "Mobile Documents" in check_path or "com~apple~CloudDocs" in check_path:
         p_warn(f"Path is inside iCloud Drive ({check_path}); large IPSWs may be offloaded")
+    elif build_dir.is_symlink():
+        p_ok(f"Workspace path: {root} (build/ -> {build_dir.resolve()})")
     elif any(seg in check_path for seg in ("/Desktop", "/Documents")) and "Application Support" not in str(root):
         p_warn(f"Source path ({check_path}) may be synced by iCloud Drive Desktop/Documents")
     else:
         p_ok(f"Install path: {root}")
 
-    # 2. Core macOS / Xcode CLT tools
     print("\n[2] Xcode CLT & Host Build Tools")
     rc_clt, clt_out, _ = run_cmd(["xcode-select", "-p"])
     if rc_clt == 0 and clt_out.strip():
@@ -117,7 +112,6 @@ def main() -> int:
         else:
             p_fail(f"Missing core tool: {tool} (run: xcode-select --install)")
 
-    # 3. Homebrew & USB / SSH dependencies
     print("\n[3] Homebrew & USB/SSH Dependencies")
     brew = which_bin("brew")
     if brew:
@@ -148,12 +142,11 @@ def main() -> int:
     else:
         p_fail("Missing libusb-1.0.dylib (brew install libusb)")
 
-    # 4. Python venv & packages
     print("\n[4] Python Virtual Environment")
     if venv_py.is_file() and os.access(venv_py, os.X_OK):
         rc_mod, mod_out, mod_err = run_cmd(
             [str(venv_py), "-c", "import pyimg4, capstone, remotezip; print('pyimg4,capstone,remotezip')"],
-            timeout=5.0,
+            timeout=15.0,
         )
         if rc_mod == 0:
             p_ok(f".venv modules ready ({mod_out.strip()})")
@@ -162,17 +155,18 @@ def main() -> int:
     else:
         p_warn(".venv not created yet (created automatically on first prepare/install)")
 
-    # 5. Disk & project artifacts
-    print("\n[5] Disk Space, IPSWs & Boot Block")
+    print("\n[5] Disk Space, IPSWs, Host Tools & Boot Block")
     try:
-        usage = shutil.disk_usage(root if root.exists() else Path.home())
+        disk_target = build_dir.resolve() if build_dir.exists() else (root if root.exists() else Path.home())
+        usage = shutil.disk_usage(disk_target)
         free_gb = usage.free / (1024 ** 3)
+        vol_hint = f" on {disk_target}" if build_dir.is_symlink() else ""
         if free_gb >= 35:
-            p_ok(f"Free disk space: {free_gb:.1f} GB")
+            p_ok(f"Free disk space{vol_hint}: {free_gb:.1f} GB")
         elif free_gb >= 5:
-            p_warn(f"Free disk space: {free_gb:.1f} GB (35+ GB recommended for a fresh prepare)")
+            p_warn(f"Free disk space{vol_hint}: {free_gb:.1f} GB (35+ GB recommended for a fresh prepare)")
         else:
-            p_fail(f"Critically low disk space: {free_gb:.1f} GB (< 5 GB)")
+            p_fail(f"Critically low disk space{vol_hint}: {free_gb:.1f} GB (< 5 GB)")
     except Exception as exc:
         p_warn(f"Could not check disk space: {exc}")
 
@@ -193,22 +187,38 @@ def main() -> int:
     blocks = []
     if block_dir.is_dir():
         for pat in ("*pteblock*.bin", "*shcblock*.bin", "*.bin"):
-            blocks.extend(sorted(block_dir.glob(pat), key=lambda x: x.stat().st_mtime, reverse=True))
+            for m in sorted(block_dir.glob(pat), key=lambda x: x.stat().st_mtime, reverse=True):
+                if m not in blocks:
+                    blocks.append(m)
     if blocks:
         blk = blocks[0]
         p_ok(f"Boot block: {blk.name} ({blk.stat().st_size} B, sha256:{sha256_short(blk)})")
+        if len(blocks) > 1:
+            p_info(f"Additional block: {blocks[1].name}")
     else:
         p_info("No saved SHC/PTE boot block yet (captured during install)")
 
-    kpf_ok = (build_dir / "kernelcache_v6").is_file() or any(build_dir.glob("kernelcache*")) if build_dir.is_dir() else False
-    if (build_dir / "ssh_ramdisk_ipsw").is_dir() and (build_dir / "bin/hw_init_probe.bin").is_file():
-        p_ok("Patched build artifacts present (ready for install/boot)")
-    elif kpf_ok:
-        p_warn("Partial build/ artifacts found — run 'yigitzra1n prepare' to finish")
-    else:
-        p_info("No build/ artifacts yet (run 'yigitzra1n prepare')")
+    sep_img4s = sorted((engine_dir / "image4").glob("*-signed-SEP.img4"), key=lambda x: x.stat().st_mtime, reverse=True) if (engine_dir / "image4").is_dir() else []
+    if sep_img4s:
+        p_ok(f"Signed SEP artifact: {sep_img4s[0].name}")
 
-    # 6. Connected USB device checks
+    host_req = ("Kernel64Patcher", "img4", "iBootpatch2")
+    host_dir = root / "tools/host_bin" if (root / "tools/host_bin").is_dir() else build_dir / "host_bin"
+    host_missing = [t for t in host_req if not (host_dir / t).is_file()]
+    rel_host = host_dir.relative_to(root)
+    if not host_missing:
+        p_ok(f"Host patcher tools ready in {rel_host} ({', '.join(host_req)})")
+    else:
+        p_warn(f"Missing host patcher tools in {rel_host}: {', '.join(host_missing)}")
+
+    kpf_ok = (build_dir / "kernelcache.release.n71.im4p").is_file() or any(build_dir.glob("kernelcache*")) if build_dir.is_dir() else False
+    if (build_dir / "hybrid_ipsw/098-68805-067.dmg").is_file() and (build_dir / "ssh_ramdisk_ipsw").is_dir() and (build_dir / "bin/hw_init_probe.bin").is_file():
+        p_ok("Patched build artifacts + Hybrid RootFS present (ready for install/boot)")
+    elif kpf_ok:
+        p_warn("Partial build/ artifacts found — run './yigitzra1n.sh prepare' to finish")
+    else:
+        p_info("No build/ artifacts yet (run './yigitzra1n.sh prepare')")
+
     print("\n[6] Connected USB iOS Device")
     irec = which_bin("irecovery")
     idevice_id = which_bin("idevice_id")
@@ -264,7 +274,7 @@ def main() -> int:
                 else:
                     p_ok(f"Supported iPhone 6s ({hw or 'N71mAP'})")
                 if ios_ver == "15.8.8":
-                    p_ok("iOS 15.8.8 baseline detected — ready for 'yigitzra1n install'")
+                    p_ok("iOS 15.8.8 baseline detected — ready for './yigitzra1n.sh install'")
                 elif ios_ver == "16.7.16":
                     p_ok("iOS 16.7.16 installed on device")
                     if iproxy and sshpass:
@@ -289,7 +299,7 @@ def main() -> int:
                             if rc_ssh == 0 and "SSH_AND_GMR_OK" in s_out:
                                 p_ok("USB SSH & Sileo root helper daemon reachable")
                             elif rc_ssh == 0 and "SSH_OK" in s_out:
-                                p_warn("USB SSH reachable, but Sileo gmr daemon socket missing (run 'yigitzra1n sileo')")
+                                p_warn("USB SSH reachable, but Sileo gmr daemon socket missing (check RootFS build via './yigitzra1n.sh prepare')")
                             else:
                                 p_warn("iOS 16.7.16 detected, but USB SSH did not respond yet")
                         finally:
@@ -311,7 +321,6 @@ def main() -> int:
     print(f"  Summary: {ok_cnt} ok, {warn_cnt} warnings, {fail_cnt} failures")
     print("----------------------------------------------------------------------")
     return 1 if fail_cnt > 0 else 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

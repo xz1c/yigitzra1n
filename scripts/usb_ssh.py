@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Shared USB SSH session helper and SHC block export/import helpers."""
 
 from __future__ import annotations
 
@@ -8,10 +7,10 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -23,14 +22,12 @@ def sha256_file(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()
 
-
 def find_free_port(start: int = 2230) -> int:
     for port in range(start, start + 100):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             if s.connect_ex(("127.0.0.1", port)) != 0:
                 return port
     return start
-
 
 def detect_target_udid() -> str:
     if not shutil.which("idevice_id") or not shutil.which("ideviceinfo"):
@@ -56,7 +53,6 @@ def detect_target_udid() -> str:
             continue
     return ""
 
-
 @contextmanager
 def open_usb_ssh(host: str = "127.0.0.1", explicit_port: int = 0, password: str = "alpine", wait_tries: int = 12):
     for req in ("sshpass", "ssh"):
@@ -66,6 +62,8 @@ def open_usb_ssh(host: str = "127.0.0.1", explicit_port: int = 0, password: str 
     is_local = host in ("127.0.0.1", "localhost")
     port = explicit_port if explicit_port > 0 else (find_free_port() if is_local else 22)
     iproxy_proc = None
+    cm_dir = tempfile.mkdtemp(prefix="ygssh_", dir="/tmp")
+    cm_sock = os.path.join(cm_dir, "s")
 
     def ssh_opts(p: int) -> list[str]:
         return [
@@ -73,6 +71,9 @@ def open_usb_ssh(host: str = "127.0.0.1", explicit_port: int = 0, password: str 
             "-o", "UserKnownHostsFile=/dev/null",
             "-o", "PubkeyAuthentication=no",
             "-o", "PreferredAuthentications=password",
+            "-o", "ControlMaster=auto",
+            "-o", f"ControlPath={cm_sock}",
+            "-o", "ControlPersist=60",
             "-o", "ConnectTimeout=3",
             "-p", str(p),
         ]
@@ -109,6 +110,16 @@ def open_usb_ssh(host: str = "127.0.0.1", explicit_port: int = 0, password: str 
 
         yield host, port, password, ssh_opts(port)
     finally:
+        try:
+            subprocess.run(
+                ["ssh", "-O", "exit", "-o", f"ControlPath={cm_sock}", "-p", str(port), f"root@{host}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+        except Exception:
+            pass
+        shutil.rmtree(cm_dir, ignore_errors=True)
         if iproxy_proc is not None:
             iproxy_proc.terminate()
             try:
