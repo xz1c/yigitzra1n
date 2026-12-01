@@ -5,13 +5,15 @@ import lzma
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
-BASE_URL = "https://apt.procurs.us/"
+BASE_URL = os.environ.get("YIGITZRA1N_PROCURSUS_URL", "https://apt.procurs.us/").rstrip("/") + "/"
 PACKAGES_XZ_URL = BASE_URL + "dists/1900/main/binary-iphoneos-arm64/Packages.xz"
 BOOTSTRAP_URL = BASE_URL + "bootstraps/1900/bootstrap-iphoneos-arm64.tar.zst"
 BOOTSTRAP_SHA256 = "8354c3aa1ecdad8ebc47d9a76dfca6f830a2b757278068bd33b98bf1d638a9cb"
@@ -47,7 +49,19 @@ def sha256_file(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()
 
-def _download_with_curl(url: str, part: Path) -> None:
+def _ssl_ctx() -> ssl.SSLContext:
+    try:
+        import certifi
+        ca = certifi.where()
+        if ca and Path(ca).is_file():
+            return ssl.create_default_context(cafile=ca)
+    except Exception:
+        pass
+    if Path("/etc/ssl/cert.pem").is_file():
+        return ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+    return ssl.create_default_context()
+
+def _download_with_curl(url: str, part: Path, extra_flags=None) -> None:
     curl_bin = shutil.which("curl")
     if not curl_bin:
         raise FileNotFoundError("curl not found")
@@ -55,17 +69,21 @@ def _download_with_curl(url: str, part: Path) -> None:
         curl_bin,
         "-fsSL",
         "--connect-timeout",
-        "15",
+        "20",
         "--max-time",
-        "180",
+        "300",
+        "--speed-limit",
+        "2048",
+        "--speed-time",
+        "30",
         "-A",
         "procursus-bootstrap-helper/1.0",
-        "-o",
-        str(part),
-        url,
     ]
+    if extra_flags:
+        cmd.extend(extra_flags)
     if part.exists() and part.stat().st_size > 0:
         cmd.extend(["-C", "-"])
+    cmd.extend(["-o", str(part), url])
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode == 33 and part.exists():
         part.unlink(missing_ok=True)
@@ -77,15 +95,31 @@ def _download_with_curl(url: str, part: Path) -> None:
         raise RuntimeError(f"curl failed ({res.returncode}) for {os.path.basename(url)}: {detail}")
 
 def _download_with_urllib(url: str, part: Path) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": "procursus-bootstrap-helper/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as resp, part.open("wb") as out:
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            out.write(chunk)
+    existing = part.stat().st_size if part.exists() else 0
+    headers = {"User-Agent": "procursus-bootstrap-helper/1.0"}
+    if existing > 0:
+        headers["Range"] = f"bytes={existing}-"
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        resp_cm = urllib.request.urlopen(req, timeout=60, context=_ssl_ctx())
+    except urllib.error.HTTPError as e:
+        if e.code == 416 and existing > 0:
+            part.unlink(missing_ok=True)
+            req = urllib.request.Request(url, headers={"User-Agent": "procursus-bootstrap-helper/1.0"})
+            resp_cm = urllib.request.urlopen(req, timeout=60, context=_ssl_ctx())
+            existing = 0
+        else:
+            raise
+    with resp_cm as resp:
+        mode = "ab" if (existing > 0 and getattr(resp, "status", 200) == 206) else "wb"
+        with part.open(mode) as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out.write(chunk)
 
-def download_if_needed(url: str, dest: Path, expected_sha256: str = "", max_attempts: int = 3) -> Path:
+def download_if_needed(url: str, dest: Path, expected_sha256: str = "", max_attempts: int = 5) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and expected_sha256:
         if sha256_file(dest) == expected_sha256:
@@ -96,13 +130,24 @@ def download_if_needed(url: str, dest: Path, expected_sha256: str = "", max_atte
 
     tmp = dest.with_suffix(dest.suffix + ".part")
     has_curl = shutil.which("curl") is not None
+    strategies = [
+        ("curl", []),
+        ("curl --http1.1", ["--http1.1"]),
+        ("curl -4 --http1.1", ["-4", "--http1.1"]),
+        ("curl -4 --http1.1 --tlsv1.2", ["-4", "--http1.1", "--tlsv1.2"]),
+        ("urllib", None),
+    ]
+    if not has_curl:
+        strategies = [("urllib", None)] * max_attempts
+    total_attempts = min(max_attempts, len(strategies))
     last_err = None
-    for attempt in range(1, max_attempts + 1):
+    for attempt in range(1, total_attempts + 1):
+        label, flags = strategies[attempt - 1]
         try:
-            if has_curl:
-                _download_with_curl(url, tmp)
-            else:
+            if flags is None:
                 _download_with_urllib(url, tmp)
+            else:
+                _download_with_curl(url, tmp, extra_flags=flags)
 
             if expected_sha256:
                 got = sha256_file(tmp)
@@ -113,18 +158,22 @@ def download_if_needed(url: str, dest: Path, expected_sha256: str = "", max_atte
             return dest
         except Exception as exc:
             last_err = exc
-            if not has_curl or "SHA256 mismatch" in str(exc):
+            if "SHA256 mismatch" in str(exc):
                 tmp.unlink(missing_ok=True)
-            if attempt < max_attempts:
+            if attempt < total_attempts:
+                next_label = strategies[attempt][0]
                 print(
-                    f"[!] {dest.name} download failed (attempt {attempt}/{max_attempts}): {exc}",
+                    f"[!] {dest.name} download failed via {label} (attempt {attempt}/{total_attempts}): {exc}",
                     file=sys.stderr,
                 )
+                print(f"[*] Retrying with {next_label} (resuming partial download if available)...", file=sys.stderr)
                 time.sleep(2 * attempt)
-            else:
-                tmp.unlink(missing_ok=True)
 
-    raise RuntimeError(f"Failed to download {dest.name} after {max_attempts} attempts: {last_err}")
+    raise RuntimeError(
+        f"Failed to download {dest.name} after {total_attempts} attempts: {last_err}\n"
+        f"    Manual workaround: download {url} in your browser and place it at:\n"
+        f"      {dest}"
+    )
 
 def _ver_key(ver: str):
     return [int(x) if x.isdigit() else x for x in re.split(r"([0-9]+)", ver)]
@@ -209,7 +258,7 @@ def resolve_tree(wanted, db, provides_map, installed_versions):
                 if pkg in seen:
                     return
             else:
-                raise KeyError(f"Depoda paket bulunamadı: {pkg}")
+                raise KeyError(f"Package not found in repository: {pkg}")
         seen.add(pkg)
         deps_raw = db[pkg].get("Pre-Depends", "") + "," + db[pkg].get("Depends", "")
         for group in deps_raw.split(","):
@@ -230,18 +279,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache-dir", default="/tmp/procursus_cli_cache")
     ap.add_argument("--packages", nargs="*", default=DEFAULT_PACKAGES)
-    ap.add_argument("--list-only", action="store_true", help=".deb dosyalarını indirmeden sadece planı yazdır")
+    ap.add_argument("--list-only", action="store_true", help="Print package resolution plan without downloading .deb files")
     args = ap.parse_args()
 
     cache = Path(args.cache_dir)
     bs_path = cache / "bootstrap-iphoneos-arm64.tar.zst"
-    print(f"[*] Bootstrap kontrol ediliyor: {bs_path}")
+    print(f"[*] Checking bootstrap archive: {bs_path}")
     download_if_needed(BOOTSTRAP_URL, bs_path, BOOTSTRAP_SHA256)
 
     pkg_xz = cache / "Packages.xz"
     raw_packages = ""
     for pkg_attempt in range(1, 3):
-        print(f"[*] Paket indeksi indiriliyor: {PACKAGES_XZ_URL}")
+        print(f"[*] Fetching package index: {PACKAGES_XZ_URL}")
         download_if_needed(PACKAGES_XZ_URL, pkg_xz)
         try:
             raw_packages = lzma.decompress(pkg_xz.read_bytes()).decode("utf-8", errors="replace")
@@ -269,7 +318,7 @@ def main():
             out_deb = deb_dir / os.path.basename(fn)
             download_if_needed(BASE_URL + fn, out_deb, sha)
 
-    print(f"[OK] Toplam {len(order)} ek paket ({total / 1024 / 1024:.2f} MB) hazır: {deb_dir}")
+    print(f"[+] Resolved {len(order)} extra packages ({total / 1024 / 1024:.2f} MB) in {deb_dir}")
 
 if __name__ == "__main__":
     main()

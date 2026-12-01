@@ -338,10 +338,10 @@ copy_if_exists() {
 echo "=== [4/7] Copying iPhone 6s 15.8.8 Hardware Firmware, Thermal Profile, Camera ISP Profiles, Audio Tunings & AOP ==="
 extract_zip_entry "$IPSW_1588" "$I15_OS" "$TMP_WORK/dmgs/i15_os.dmg" "iPhone 6s 15.8.8 RootFS ($I15_OS)"
 hdiutil attach -readonly -noverify -noautoopen -mountpoint "$MNT_R15" "$TMP_WORK/dmgs/i15_os.dmg" >/dev/null
-rsync -a --ignore-existing "$MNT_R15/usr/share/firmware/" "$MNT_R16/usr/share/firmware/"
+rsync -aq --ignore-existing "$MNT_R15/usr/share/firmware/" "$MNT_R16/usr/share/firmware/" >/dev/null 2>&1
 if [[ -d "$MNT_R15/usr/lib/bbmasks" ]]; then
   mkdir -p "$MNT_R16/usr/lib/bbmasks"
-  rsync -a --ignore-existing "$MNT_R15/usr/lib/bbmasks/" "$MNT_R16/usr/lib/bbmasks/"
+  rsync -aq --ignore-existing "$MNT_R15/usr/lib/bbmasks/" "$MNT_R16/usr/lib/bbmasks/" >/dev/null 2>&1
 fi
 copy_if_exists "$MNT_R15/System/Library/ThermalMonitor/N71AP-Info.plist" "$MNT_R16/System/Library/ThermalMonitor/N71AP-Info.plist"
 copy_if_exists "$MNT_R15/System/Library/ThermalMonitor/N71mAP-Info.plist" "$MNT_R16/System/Library/ThermalMonitor/N71mAP-Info.plist"
@@ -353,9 +353,9 @@ copy_if_exists "$MNT_R15/System/Library/LaunchDaemons/com.apple.jetsamproperties
 copy_if_exists "$MNT_R15/System/Library/LaunchDaemons/com.apple.jetsamproperties.N71m.plist" "$MNT_R16/System/Library/LaunchDaemons/com.apple.jetsamproperties.N71m.plist"
 if [[ -d "$MNT_R15/System/Library/ProductDocuments/RegulatoryImages" ]]; then
   mkdir -p "$MNT_R16/System/Library/ProductDocuments/RegulatoryImages"
-  rsync -a --ignore-existing --include='*N71*' --exclude='*' \
+  rsync -aqm --ignore-existing --include='*N71*' --exclude='*' \
     "$MNT_R15/System/Library/ProductDocuments/RegulatoryImages/" \
-    "$MNT_R16/System/Library/ProductDocuments/RegulatoryImages/" || true
+    "$MNT_R16/System/Library/ProductDocuments/RegulatoryImages/" >/dev/null 2>&1 || true
 fi
 copy_if_exists "$MNT_R15/System/Library/PrivateFrameworks/CMCapture.framework/N71" "$MNT_R16/System/Library/PrivateFrameworks/CMCapture.framework/N71"
 copy_if_exists "$MNT_R15/System/Library/PrivateFrameworks/CMCapture.framework/N71m" "$MNT_R16/System/Library/PrivateFrameworks/CMCapture.framework/N71m"
@@ -411,15 +411,15 @@ copy_if_exists "$MNT_IP8/System/Library/CoreServices/AegirProxyApp.app" "$MNT_R1
 if [[ -d "$MNT_IP8/System/Library/PrivateFrameworks/NanoUniverse.framework" ]]; then
   echo "  [*] Merging iPhone 16.7.16 NanoUniverse.framework (Astronomy textures & default.metallib)..."
   mkdir -p "$MNT_R16/System/Library/PrivateFrameworks/NanoUniverse.framework"
-  rsync -a "$MNT_IP8/System/Library/PrivateFrameworks/NanoUniverse.framework/" \
-    "$MNT_R16/System/Library/PrivateFrameworks/NanoUniverse.framework/"
+  rsync -aq "$MNT_IP8/System/Library/PrivateFrameworks/NanoUniverse.framework/" \
+    "$MNT_R16/System/Library/PrivateFrameworks/NanoUniverse.framework/" >/dev/null 2>&1
   chown -R root:wheel "$MNT_R16/System/Library/PrivateFrameworks/NanoUniverse.framework"
 fi
 if [[ -d "$MNT_IP8/System/Library/PrivateFrameworks/ClockKitUI.framework" ]]; then
   echo "  [*] Merging iPhone 16.7.16 ClockKitUI.framework (default.metallib for XRSRGB->P3 snapshot shader)..."
   mkdir -p "$MNT_R16/System/Library/PrivateFrameworks/ClockKitUI.framework"
-  rsync -a "$MNT_IP8/System/Library/PrivateFrameworks/ClockKitUI.framework/" \
-    "$MNT_R16/System/Library/PrivateFrameworks/ClockKitUI.framework/"
+  rsync -aq "$MNT_IP8/System/Library/PrivateFrameworks/ClockKitUI.framework/" \
+    "$MNT_R16/System/Library/PrivateFrameworks/ClockKitUI.framework/" >/dev/null 2>&1
   chown -R root:wheel "$MNT_R16/System/Library/PrivateFrameworks/ClockKitUI.framework"
 fi
 for vt_dir in com_apple_MobileAsset_VoiceTriggerAssets com_apple_MobileAsset_VoiceTriggerHSAssets; do
@@ -469,8 +469,8 @@ copy_if_exists "$MNT_IP8/Library/Wallpaper/Collections/Collections~iphone.plist"
 copy_if_exists "$MNT_IP8/Library/Wallpaper/Collections/iOS_16~iphone.wallpaperCollection" "$MNT_R16/Library/Wallpaper/Collections/iOS_16~iphone.wallpaperCollection"
 copy_if_exists "$MNT_IP8/Library/Wallpaper/Collections/Clownfish~iphone.wallpaperCollection" "$MNT_R16/Library/Wallpaper/Collections/Clownfish~iphone.wallpaperCollection"
 copy_if_exists "$MNT_IP8/Library/Wallpaper/Collections/Stripe.wallpaperCollection/Wallpapers" "$MNT_R16/Library/Wallpaper/Collections/Stripe.wallpaperCollection/Wallpapers"
-rsync -a --ignore-existing --include='*/' --include='*667h*' --include='*568h*' --include='*~iphone*' --exclude='*' \
-  "$MNT_IP8/System/Library/ProceduralWallpaper/" "$MNT_R16/System/Library/ProceduralWallpaper/" || true
+rsync -aqm --ignore-existing --include='*/' --include='*667h*' --include='*568h*' --include='*~iphone*' --exclude='*' \
+  "$MNT_IP8/System/Library/ProceduralWallpaper/" "$MNT_R16/System/Library/ProceduralWallpaper/" >/dev/null 2>&1 || true
 
 copy_if_exists "$MNT_IP8/Library/Ringtones/Reflection.m4r" "$MNT_R16/Library/Ringtones/Reflection.m4r"
 copy_if_exists "$MNT_IP8/System/Library/PrivateFrameworks/ToneLibrary.framework/Vibrations/Synchronized/Reflection.plist" "$MNT_R16/System/Library/PrivateFrameworks/ToneLibrary.framework/Vibrations/Synchronized/Reflection.plist"
@@ -488,23 +488,39 @@ if [[ -d "$MNT_IP8/System/Library/PrivateFrameworks/WatchFacesWallpaperSupport.f
   chmod 755 "$WF_DST/WatchFacesWallpaperSupport"
 fi
 
-rsync -a --ignore-existing --include='*/' --include='*~iphone*' --include='*667h*' --include='*568h*' --exclude='*' \
-  "$MNT_IP8/System/Library/PrivateFrameworks/" "$MNT_R16/System/Library/PrivateFrameworks/" || true
-rsync -a --ignore-existing --include='*/' --include='*~iphone*' --include='*667h*' --include='*568h*' --exclude='*' \
-  "$MNT_IP8/System/Library/Frameworks/" "$MNT_R16/System/Library/Frameworks/" || true
+echo "  [*] Syncing iPhone 8 UI assets and Carrier Bundles quietly in background..."
+(
+  rsync -aqm --ignore-existing --include='*/' --include='*~iphone*' --include='*667h*' --include='*568h*' --exclude='*' \
+    "$MNT_IP8/System/Library/PrivateFrameworks/" "$MNT_R16/System/Library/PrivateFrameworks/" >/dev/null 2>&1 || true
+) &
+RSYNC_PID_PF=$!
+(
+  rsync -aqm --ignore-existing --include='*/' --include='*~iphone*' --include='*667h*' --include='*568h*' --exclude='*' \
+    "$MNT_IP8/System/Library/Frameworks/" "$MNT_R16/System/Library/Frameworks/" >/dev/null 2>&1 || true
+) &
+RSYNC_PID_FW=$!
+RSYNC_PID_CB=""
+if [[ -d "$MNT_IP8/System/Library/Carrier Bundles/iPhone" ]]; then
+  mkdir -p "$MNT_R16/System/Library/Carrier Bundles/iPhone"
+  (
+    rsync -aq --ignore-existing "$MNT_IP8/System/Library/Carrier Bundles/iPhone/" "$MNT_R16/System/Library/Carrier Bundles/iPhone/" >/dev/null 2>&1 || true
+  ) &
+  RSYNC_PID_CB=$!
+fi
+RSYNC_PID_CN=""
+if [[ -d "$MNT_IP8/System/Library/CountryBundles/iPhone" ]]; then
+  mkdir -p "$MNT_R16/System/Library/CountryBundles/iPhone"
+  (
+    rsync -aq --ignore-existing "$MNT_IP8/System/Library/CountryBundles/iPhone/" "$MNT_R16/System/Library/CountryBundles/iPhone/" >/dev/null 2>&1 || true
+  ) &
+  RSYNC_PID_CN=$!
+fi
+wait "$RSYNC_PID_PF" "$RSYNC_PID_FW" ${RSYNC_PID_CB:+"$RSYNC_PID_CB"} ${RSYNC_PID_CN:+"$RSYNC_PID_CN"}
 
 echo "  [*] Replacing iPad-only (~ipad) .loctable files & Cellular UI assets with iPhone 8 16.7.16 versions..."
 "$VENV_PY" "$ROOT_DIR/scripts/fix_loctables_iphone.py" "$MNT_IP8" "$MNT_R16"
 
-echo "  [*] Staging iPhone 16.7.16 Carrier Bundles / CountryBundles + 15.8.8 N71 carrier overrides & PosterKit jetsam limits..."
-if [[ -d "$MNT_IP8/System/Library/Carrier Bundles/iPhone" ]]; then
-  mkdir -p "$MNT_R16/System/Library/Carrier Bundles/iPhone"
-  rsync -a --ignore-existing "$MNT_IP8/System/Library/Carrier Bundles/iPhone/" "$MNT_R16/System/Library/Carrier Bundles/iPhone/"
-fi
-if [[ -d "$MNT_IP8/System/Library/CountryBundles/iPhone" ]]; then
-  mkdir -p "$MNT_R16/System/Library/CountryBundles/iPhone"
-  rsync -a --ignore-existing "$MNT_IP8/System/Library/CountryBundles/iPhone/" "$MNT_R16/System/Library/CountryBundles/iPhone/"
-fi
+echo "  [*] Staging 15.8.8 N71 carrier overrides & PosterKit jetsam limits..."
 "$VENV_PY" - "$MNT_R15" "$MNT_IP8" "$MNT_R16" <<'PY'
 import os, pathlib, plistlib, shutil, sys
 
