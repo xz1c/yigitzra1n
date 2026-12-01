@@ -76,6 +76,10 @@ EOF
   fi
 }
 
+if [[ -z "${SSL_CERT_FILE:-}" && -f /etc/ssl/cert.pem ]]; then
+  export SSL_CERT_FILE="/etc/ssl/cert.pem"
+fi
+
 if command -v xattr >/dev/null 2>&1; then
   xattr -dr com.apple.quarantine "$ROOT_DIR/tools" "$ROOT_DIR/scripts" 2>/dev/null || true
 fi

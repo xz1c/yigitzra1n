@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -199,7 +200,8 @@ def main() -> int:
                 },
             )
             try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
+                ctx = ssl.create_default_context(cafile="/etc/ssl/cert.pem") if Path("/etc/ssl/cert.pem").is_file() else ssl.create_default_context()
+                with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
                     body = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
                     print(f"[+] Sent {len(files)} panic log(s) ({len(zip_bytes)} bytes zip) -> id={body.get('id', '?')}")
             except urllib.error.HTTPError as e:

@@ -3,6 +3,8 @@ import argparse
 import base64
 from collections import deque
 import re
+import shutil
+import ssl
 import struct
 import subprocess
 import sys
@@ -134,10 +136,49 @@ int d2255_gpio_call(struct fake_arm_fn *self, uint32_t *in_lvl, uint32_t *out_lv
 }
 """
 
+def _ssl_ctx() -> ssl.SSLContext:
+    try:
+        import certifi
+        ca = certifi.where()
+        if ca and Path(ca).is_file():
+            return ssl.create_default_context(cafile=ca)
+    except Exception:
+        pass
+    if Path("/etc/ssl/cert.pem").is_file():
+        return ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+    return ssl.create_default_context()
+
+def fetch_head_size(url: str) -> int:
+    try:
+        req = urllib.request.Request(url, method="HEAD")
+        with urllib.request.urlopen(req, timeout=30, context=_ssl_ctx()) as resp:
+            return int(resp.headers["Content-Length"])
+    except Exception:
+        if not shutil.which("curl"):
+            raise
+        out = subprocess.check_output(
+            ["curl", "-fsSLI", "--connect-timeout", "20", "--max-time", "30", url],
+            text=True,
+        )
+        m = None
+        for hit in re.finditer(r"(?im)^content-length:\s*(\d+)\s*$", out):
+            m = hit
+        if not m:
+            raise RuntimeError("Content-Length header missing from curl HEAD response")
+        return int(m.group(1))
+
 def fetch_range(url: str, start: int, length: int) -> bytes:
-    req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return resp.read()
+    end = start + length - 1
+    try:
+        req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}"})
+        with urllib.request.urlopen(req, timeout=60, context=_ssl_ctx()) as resp:
+            return resp.read()
+    except Exception:
+        if not shutil.which("curl"):
+            raise
+        return subprocess.check_output(
+            ["curl", "-fsSL", "--connect-timeout", "20", "--max-time", "120", "-r", f"{start}-{end}", url]
+        )
 
 def ensure_donor_macho(cache_dir: Path) -> bytes:
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -148,9 +189,7 @@ def ensure_donor_macho(cache_dir: Path) -> bytes:
     im4p_p = cache_dir / "kernelcache.release.ipad6b"
     if not im4p_p.exists():
         print("[*] Fetching kernelcache.release.ipad6b via HTTP Range from Apple CDN...")
-        req = urllib.request.Request(J128_IPSW_URL, method="HEAD")
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            total_sz = int(resp.headers["Content-Length"])
+        total_sz = fetch_head_size(J128_IPSW_URL)
         tail_len = min(262144, total_sz)
         tail = fetch_range(J128_IPSW_URL, total_sz - tail_len, tail_len)
         eocd = tail.rfind(b"PK\x05\x06")
