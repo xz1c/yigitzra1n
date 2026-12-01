@@ -62,19 +62,31 @@ def open_usb_ssh(host: str = "127.0.0.1", explicit_port: int = 0, password: str 
     is_local = host in ("127.0.0.1", "localhost")
     port = explicit_port if explicit_port > 0 else (find_free_port() if is_local else 22)
     iproxy_proc = None
+    master_proc = None
     cm_dir = tempfile.mkdtemp(prefix="ygssh_", dir="/tmp")
     cm_sock = os.path.join(cm_dir, "s")
+
+    def base_opts(p: int) -> list[str]:
+        return [
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR",
+            "-o", "PubkeyAuthentication=no",
+            "-o", "PreferredAuthentications=password",
+            "-o", "ConnectTimeout=4",
+            "-p", str(p),
+        ]
 
     def ssh_opts(p: int) -> list[str]:
         return [
             "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR",
             "-o", "PubkeyAuthentication=no",
             "-o", "PreferredAuthentications=password",
-            "-o", "ControlMaster=auto",
+            "-o", "ControlMaster=no",
             "-o", f"ControlPath={cm_sock}",
-            "-o", "ControlPersist=60",
-            "-o", "ConnectTimeout=3",
+            "-o", "ConnectTimeout=4",
             "-p", str(p),
         ]
 
@@ -94,15 +106,48 @@ def open_usb_ssh(host: str = "127.0.0.1", explicit_port: int = 0, password: str 
 
         ready = False
         for _ in range(wait_tries):
-            r = subprocess.run(
-                ["sshpass", "-p", password, "ssh", *ssh_opts(port), f"root@{host}", "true"],
+            if os.path.exists(cm_sock):
+                try:
+                    os.unlink(cm_sock)
+                except OSError:
+                    pass
+            master_proc = subprocess.Popen(
+                [
+                    "sshpass", "-p", password, "ssh",
+                    "-M", "-N",
+                    "-o", "ControlPersist=no",
+                    "-o", f"ControlPath={cm_sock}",
+                    *base_opts(port),
+                    f"root@{host}",
+                ],
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=5.0,
             )
-            if r.returncode == 0:
-                ready = True
+            deadline = time.time() + 6.0
+            while time.time() < deadline:
+                if os.path.exists(cm_sock):
+                    chk = subprocess.run(
+                        ["ssh", "-O", "check", "-o", f"ControlPath={cm_sock}", "-p", str(port), f"root@{host}"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=3.0,
+                    )
+                    if chk.returncode == 0:
+                        ready = True
+                        break
+                if master_proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+            if ready:
                 break
+            if master_proc.poll() is None:
+                master_proc.terminate()
+                try:
+                    master_proc.wait(timeout=2.0)
+                except Exception:
+                    master_proc.kill()
+            master_proc = None
             time.sleep(1.5)
 
         if not ready:
@@ -111,14 +156,21 @@ def open_usb_ssh(host: str = "127.0.0.1", explicit_port: int = 0, password: str 
         yield host, port, password, ssh_opts(port)
     finally:
         try:
-            subprocess.run(
-                ["ssh", "-O", "exit", "-o", f"ControlPath={cm_sock}", "-p", str(port), f"root@{host}"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=2.0,
-            )
+            if os.path.exists(cm_sock):
+                subprocess.run(
+                    ["ssh", "-O", "exit", "-o", f"ControlPath={cm_sock}", "-p", str(port), f"root@{host}"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                )
         except Exception:
             pass
+        if master_proc is not None and master_proc.poll() is None:
+            master_proc.terminate()
+            try:
+                master_proc.wait(timeout=2.0)
+            except Exception:
+                master_proc.kill()
         shutil.rmtree(cm_dir, ignore_errors=True)
         if iproxy_proc is not None:
             iproxy_proc.terminate()

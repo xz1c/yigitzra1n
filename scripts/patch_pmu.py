@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,12 +76,22 @@ def scp_put(host: str, pw: str, opts: list[str], local: Path, remote: str, timeo
         timeout=timeout,
     )
 
+def detect_board_from_text(txt: str) -> str:
+    low = txt.lower()
+    if "n71map" in low or "s8003" in low or "j71t" in low:
+        return "n71map"
+    if "n71ap" in low or "s8000" in low or "j71s" in low:
+        return "n71ap"
+    return ""
+
 def detect_device_info(host: str, pw: str, opts: list[str]) -> tuple[str, str]:
     r = ssh_run(
         host,
         pw,
         opts,
-        "cat /private/preboot/active 2>/dev/null; echo ''; echo '---BOARD---'; ioreg -p IODeviceTree -d 1 -l 2>/dev/null | grep -iE '(target-sub-type|compatible|model|target-type)' | head -n 20",
+        'export PATH="/var/jb/usr/bin:/var/jb/bin:/usr/sbin:/usr/bin:/bin:/sbin:$PATH"; '
+        "cat /private/preboot/active 2>/dev/null; echo ''; echo '---BOARD---'; "
+        "ioreg -p IODeviceTree -d 2 -l 2>/dev/null | grep -iE '(target-sub-type|compatible|model|target-type)' | head -n 25",
         timeout=20,
     )
     if r.returncode != 0:
@@ -89,12 +100,20 @@ def detect_device_info(host: str, pw: str, opts: list[str]) -> tuple[str, str]:
     uuid_raw = parts[0].strip().upper()
     if not re.fullmatch(r"[0-9A-F]{40}", uuid_raw):
         raise RuntimeError(f"Invalid or missing /private/preboot/active UUID: {uuid_raw!r}")
-    board_txt = parts[1].lower() if len(parts) > 1 else ""
-    if "n71map" in board_txt or "s8003" in board_txt or "j71t" in board_txt:
-        board = "n71map"
-    elif "n71ap" in board_txt or "s8000" in board_txt or "j71s" in board_txt:
-        board = "n71ap"
-    else:
+    board_txt = parts[1] if len(parts) > 1 else ""
+    board = detect_board_from_text(board_txt)
+    if not board and shutil.which("ideviceinfo"):
+        try:
+            hw = subprocess.check_output(
+                ["ideviceinfo", "-k", "HardwareModel"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=4.0,
+            ).strip()
+            board = detect_board_from_text(hw)
+        except Exception:
+            pass
+    if not board:
         raise RuntimeError(f"Could not identify iPhone 6s board (N71mAP/N71AP) from IODeviceTree:\n{board_txt}")
     return uuid_raw, board
 
