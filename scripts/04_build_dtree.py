@@ -241,7 +241,7 @@ def build_dtree(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode:
         for p in ("function-dock_parent", "function-set_charger", "function-tristar_current"):
             chg.props.pop(p, None)
 
-    dead_phandles = {struct.unpack_from("<I", pmu.props["AAPL,phandle"][0])[0]}
+    dead_phandles = set()
     for dead_p in (
         "/device-tree/arm-io/i2c0/display-pmu",
         "/device-tree/arm-io/i2c1/tigris",
@@ -260,6 +260,11 @@ def build_dtree(raw15: bytes, raw16: bytes, board: str = "n71map", ramdisk_mode:
             if k.startswith("function-") and len(node.props[k][0]) >= 4:
                 if struct.unpack_from("<I", node.props[k][0])[0] in dead_phandles:
                     node.props.pop(k)
+
+    if "/device-tree/arm-io/spi3/mesa" in m15:
+        mesa = m15["/device-tree/arm-io/spi3/mesa"]
+        mesa.props.pop("function-mesa_pwr", None)
+        mesa.props.pop("function-mesa_pwr1v8", None)
 
     if "/device-tree/arm-io/spi1/audio-codec" in m15:
         m15["/device-tree/arm-io/spi1/audio-codec"].props.pop("function-mbus_dock_parent", None)
@@ -339,7 +344,7 @@ def main() -> None:
     raw16 = extract_dt_from_ipsw(Path(args.ipsw_ipad5), dt16_member)
 
     out_raw = build_dtree(raw15, raw16, board=args.board, ramdisk_mode=True)
-    write_dt_im4p(out_raw, Path(args.out), "DeviceTree (Real-SEP + 24 dead-phandle & Display fix)")
+    write_dt_im4p(out_raw, Path(args.out), "DeviceTree (Real-SEP + AppleD2255PMU + Display fix)")
 
     if args.out_ramdisk:
         rd_raw = build_dtree(raw15, raw16, board=args.board, ramdisk_mode=True)

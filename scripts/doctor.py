@@ -77,7 +77,7 @@ def main() -> int:
         print(f"  [INFO] {msg}")
 
     print("======================================================================")
-    print("  yigitzra1n doctor (v2.0) — Host, Toolchain & Device Diagnostics")
+    print("  yigitzra1n doctor (v2.2) — Host, Toolchain & Device Diagnostics")
     print("======================================================================")
 
     print("\n[1] Host & Working Directory")

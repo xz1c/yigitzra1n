@@ -27,8 +27,8 @@ FAST_DNS = BUILD_DIR / "bin/fast_dns.dylib"
 ORIG_SEP = MOD_DIR / "mod_9.bin"
 ORIG_KPF = MOD_DIR / "mod_5.bin"
 
-DEFAULT_BOOTARGS_QUIET = "rd=disk0s1s1 wlan.dk=0 v3.internal=1 wlan.factory=1 skipFWValidation=1"
-DEFAULT_BOOTARGS_VERBOSE = "rd=disk0s1s1 -v wlan.dk=0 v3.internal=1 wlan.factory=1 skipFWValidation=1"
+DEFAULT_BOOTARGS_QUIET = "rd=disk0s1s1 wdt=-1 wlan.dk=0 v3.internal=1 wlan.factory=1 skipFWValidation=1"
+DEFAULT_BOOTARGS_VERBOSE = "rd=disk0s1s1 wdt=-1 -v wlan.dk=0 v3.internal=1 wlan.factory=1 skipFWValidation=1"
 SSH_RAMDISK_BOOTARGS = "rd=md0 -v wdt=-1"
 
 def load_libusb():
@@ -512,7 +512,8 @@ def main() -> None:
     ap.add_argument("--ipsw-dir", default="", help="Override hybrid IPSW or SSH RamDisk staging directory.")
     ap.add_argument("--block", default="", help="Path to device boot block (.bin).")
     ap.add_argument("--boot-args", default="", help="Override kernel boot-args.")
-    ap.add_argument("--quiet", action="store_true", help="Disable verbose kernel console (-v).")
+    ap.add_argument("--quiet", action="store_true", help="Disable verbose kernel console (-v, default).")
+    ap.add_argument("--verbose", action="store_true", help="Enable verbose kernel console (-v).")
     ap.add_argument("--read-only", action="store_true", help="Read hardware registers only (hwinit read).")
     ap.add_argument("--no-boot", action="store_true", help="Stop inside PongoOS after hwinit.")
     ap.add_argument("--already-pongo", action="store_true", help="Device is already in PongoOS (0x4141).")
@@ -540,7 +541,8 @@ def main() -> None:
     else:
         ipsw_dir = BUILD_DIR / ("ssh_ramdisk_ipsw" if args.ssh_ramdisk else "hybrid_ipsw")
 
-    default_args = DEFAULT_BOOTARGS_QUIET if args.quiet else DEFAULT_BOOTARGS_VERBOSE
+    is_verbose = args.verbose and not args.quiet
+    default_args = DEFAULT_BOOTARGS_VERBOSE if is_verbose else DEFAULT_BOOTARGS_QUIET
     boot_args = args.boot_args or (SSH_RAMDISK_BOOTARGS if args.ssh_ramdisk else default_args)
 
     ecid_dec = _parse_ecid_dec(args.ecid) or _parse_ecid_dec(os.environ.get("YIGITZRA1N_DEVICE_ECID_DEC", ""))

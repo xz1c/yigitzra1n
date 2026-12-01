@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+import pyimg4
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+import usb_ssh
+
+WIFI_ORIG_CBZ = (0x1DB1C94, bytes.fromhex("800000b4"))
+WIFI_ORIG_LDR = (0x1DB1D98, bytes.fromhex("680240f9084140f9"))
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+def verify_v22_kernel_im4p(path: Path) -> tuple[bytes, str]:
+    raw = path.read_bytes()
+    im = pyimg4.IM4P(raw)
+    if im.fourcc != "krnl":
+        raise RuntimeError(f"Expected krnl IM4P, got {im.fourcc!r}: {path}")
+    if not im.payload.extra or len(im.payload.extra) != 49152:
+        raise RuntimeError(f"Missing 49152-byte KPP extra in {path}")
+    im.payload.decompress()
+    dec = bytes(im.payload.data)
+    if b"com.apple.driver.AppleD2255PMU" not in dec:
+        raise RuntimeError(f"Kernelcache does not contain AppleD2255PMU: {path}")
+    for off, exp in (WIFI_ORIG_CBZ, WIFI_ORIG_LDR):
+        got = dec[off : off + len(exp)]
+        if got != exp:
+            raise RuntimeError(f"Kernelcache still has legacy no-PMU Wi-Fi patch at 0x{off:x}: {got.hex()}")
+    return raw, sha256_bytes(dec)
+
+def verify_v22_dt_im4p(path: Path) -> tuple[bytes, str]:
+    raw = path.read_bytes()
+    im = pyimg4.IM4P(raw)
+    if im.fourcc != "dtre":
+        raise RuntimeError(f"Expected dtre IM4P, got {im.fourcc!r}: {path}")
+    im.payload.decompress()
+    dec = bytes(im.payload.data)
+    if b"pmu,d2255\x00" not in dec:
+        raise RuntimeError(f"DeviceTree missing pmu,d2255 compatible: {path}")
+    if b"function-reg_on\x00" not in dec:
+        raise RuntimeError(f"DeviceTree missing restored wlan function-reg_on: {path}")
+    if b"function-mesa_pwr\x00" in dec or b"function-mesa_pwr1v8\x00" in dec:
+        raise RuntimeError(f"DeviceTree still enables mesa power rails: {path}")
+    return raw, sha256_bytes(dec)
+
+def ssh_run(host: str, pw: str, opts: list[str], cmd: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["sshpass", "-p", pw, "ssh", *opts, f"root@{host}", cmd],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+def scp_get(host: str, pw: str, opts: list[str], remote: str, local: Path, timeout: int = 60) -> None:
+    scp_opts = [o if o != "-p" else "-P" for o in opts]
+    subprocess.run(
+        ["sshpass", "-p", pw, "scp", *scp_opts, f"root@{host}:{remote}", str(local)],
+        check=True,
+        timeout=timeout,
+    )
+
+def scp_put(host: str, pw: str, opts: list[str], local: Path, remote: str, timeout: int = 60) -> None:
+    scp_opts = [o if o != "-p" else "-P" for o in opts]
+    subprocess.run(
+        ["sshpass", "-p", pw, "scp", *scp_opts, str(local), f"root@{host}:{remote}"],
+        check=True,
+        timeout=timeout,
+    )
+
+def detect_device_info(host: str, pw: str, opts: list[str]) -> tuple[str, str]:
+    r = ssh_run(
+        host,
+        pw,
+        opts,
+        "cat /private/preboot/active 2>/dev/null; echo ''; echo '---BOARD---'; ioreg -p IODeviceTree -d 1 -l 2>/dev/null | grep -iE '(target-sub-type|compatible|model|target-type)' | head -n 20",
+        timeout=20,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"Failed to query connected device: {r.stderr.strip()}")
+    parts = r.stdout.split("---BOARD---", 1)
+    uuid_raw = parts[0].strip().upper()
+    if not re.fullmatch(r"[0-9A-F]{40}", uuid_raw):
+        raise RuntimeError(f"Invalid or missing /private/preboot/active UUID: {uuid_raw!r}")
+    board_txt = parts[1].lower() if len(parts) > 1 else ""
+    if "n71map" in board_txt or "s8003" in board_txt or "j71t" in board_txt:
+        board = "n71map"
+    elif "n71ap" in board_txt or "s8000" in board_txt or "j71s" in board_txt:
+        board = "n71ap"
+    else:
+        raise RuntimeError(f"Could not identify iPhone 6s board (N71mAP/N71AP) from IODeviceTree:\n{board_txt}")
+    return uuid_raw, board
+
+def pack_with_ticket(im4p_bytes: bytes, orig_img4_bytes: bytes, expected_fourcc: str) -> bytes:
+    orig = pyimg4.IMG4(orig_img4_bytes)
+    if not orig.im4m:
+        raise RuntimeError(f"Original Preboot {expected_fourcc} IMG4 has no IM4M ticket")
+    new_im4p = pyimg4.IM4P(im4p_bytes)
+    if new_im4p.fourcc != expected_fourcc:
+        raise RuntimeError(f"Expected {expected_fourcc} IM4P, got {new_im4p.fourcc}")
+    packed = pyimg4.IMG4(im4p=new_im4p, im4m=orig.im4m).output()
+    chk = pyimg4.IMG4(packed)
+    if chk.im4m.output() != orig.im4m.output():
+        raise RuntimeError(f"IM4M ticket verification failed for {expected_fourcc}")
+    if chk.im4p.fourcc != expected_fourcc:
+        raise RuntimeError(f"IMG4 round-trip fourcc mismatch for {expected_fourcc}")
+    return packed
+
+def sync_device_clock(host: str, pw: str, opts: list[str]) -> str:
+    now_epoch = int(time.time())
+    utc_iso = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now_epoch))
+    utc_bsd = time.strftime("%m%d%H%M%Y.%S", time.gmtime(now_epoch))
+    cmd = f"""
+    rm -f /var/db/timed/com.apple.timed.plist
+    if [ -x /var/jb/usr/bin/date ]; then
+      /var/jb/usr/bin/date -u -s "{utc_iso}" >/dev/null 2>&1 || /var/jb/usr/bin/date -u "{utc_bsd}" >/dev/null 2>&1 || true
+    else
+      date -u "{utc_bsd}" >/dev/null 2>&1 || true
+    fi
+    echo "{now_epoch}" > /var/db/n71m_last_clock
+    /var/jb/usr/bin/killall -9 timed 2>/dev/null || killall -9 timed 2>/dev/null || true
+    sync
+    /var/jb/usr/bin/date 2>/dev/null || date 2>/dev/null || true
+    """
+    r = ssh_run(host, pw, opts, cmd, timeout=20)
+    return r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+
+def restore_preboot(host: str, pw: str, opts: list[str], backup_root: Path) -> None:
+    uuid, board = detect_device_info(host, pw, opts)
+    kc_dst = f"/private/preboot/{uuid}/System/Library/Caches/com.apple.kernelcaches/kernelcache"
+    dt_dst = f"/private/preboot/{uuid}/usr/standalone/firmware/devicetree.img4"
+    print(f"[*] Detected device board={board}, Preboot UUID={uuid}")
+
+    r = ssh_run(
+        host,
+        pw,
+        opts,
+        f"""
+        set -e
+        if [ -f /var/root/preboot_bak_pmu/kernelcache.orig ] && [ -f /var/root/preboot_bak_pmu/devicetree.orig ]; then
+          cp -f /var/root/preboot_bak_pmu/kernelcache.orig {kc_dst}.rest
+          cp -f /var/root/preboot_bak_pmu/devicetree.orig {dt_dst}.rest
+          chmod 644 {kc_dst}.rest {dt_dst}.rest
+          chown 0:0 {kc_dst}.rest {dt_dst}.rest
+          mv -f {kc_dst}.rest {kc_dst}
+          mv -f {dt_dst}.rest {dt_dst}
+          sync
+          echo "RESTORED_FROM_DEVICE"
+        else
+          echo "NO_DEVICE_BACKUP"
+        fi
+        """,
+        timeout=30,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"Restore failed on device: {r.stderr.strip()}")
+    if "RESTORED_FROM_DEVICE" in r.stdout:
+        print("[+] Restored original Preboot kernelcache & devicetree from /var/root/preboot_bak_pmu/.")
+        print("    Power off the phone, enter DFU mode, and run: yigitzra1n boot")
+        return
+
+    mac_bak = backup_root / f"pmu_{uuid}"
+    kc_bak = mac_bak / "kernelcache.orig.img4"
+    dt_bak = mac_bak / "devicetree.orig.img4"
+    if not (kc_bak.is_file() and dt_bak.is_file()):
+        raise RuntimeError(
+            f"No PMU backup found on device (/var/root/preboot_bak_pmu) or Mac ({mac_bak})."
+        )
+    kc_sha = sha256_bytes(kc_bak.read_bytes())
+    dt_sha = sha256_bytes(dt_bak.read_bytes())
+    scp_put(host, pw, opts, kc_bak, f"{kc_dst}.rest")
+    scp_put(host, pw, opts, dt_bak, f"{dt_dst}.rest")
+    r2 = ssh_run(
+        host,
+        pw,
+        opts,
+        f"""
+        set -e
+        SHA_BIN=$(command -v sha256sum 2>/dev/null || echo /var/jb/usr/bin/sha256sum)
+        KL=$("$SHA_BIN" {kc_dst}.rest); DL=$("$SHA_BIN" {dt_dst}.rest)
+        [ "${{KL%% *}}" = "{kc_sha}" ] && [ "${{DL%% *}}" = "{dt_sha}" ]
+        chmod 644 {kc_dst}.rest {dt_dst}.rest
+        chown 0:0 {kc_dst}.rest {dt_dst}.rest
+        mv -f {kc_dst}.rest {kc_dst}
+        mv -f {dt_dst}.rest {dt_dst}
+        sync
+        """,
+        timeout=30,
+    )
+    if r2.returncode != 0:
+        raise RuntimeError(f"Mac backup restore verification failed: {r2.stderr.strip()}")
+    print(f"[+] Restored original Preboot kernelcache & devicetree from Mac backup ({mac_bak}).")
+
+def apply_pmu_patch(args: argparse.Namespace) -> None:
+    backup_root = Path(args.root_dir) / "build/backups"
+    if args.restore:
+        print("[1/2] Connecting to booted iOS 16 device over USB SSH...")
+        with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port) as (host, port, pw, opts):
+            print("[2/2] Restoring original Preboot kernelcache & DeviceTree...")
+            restore_preboot(host, pw, opts, backup_root)
+        return
+
+    kc_im4p_path = Path(args.kc_im4p)
+    dt_map = {
+        "n71map": Path(args.dt_n71map),
+        "n71ap": Path(args.dt_n71ap),
+    }
+
+    print("[1/5] Verifying local v2.2 AppleD2255PMU kernelcache...")
+    kc_im4p_bytes, kc_dec_sha = verify_v22_kernel_im4p(kc_im4p_path)
+    print(f"  [+] Kernelcache OK ({len(kc_im4p_bytes)} B, dec_sha256={kc_dec_sha[:16]})")
+
+    print("[2/5] Connecting to booted iOS 16 device over USB SSH...")
+    with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port) as (host, port, pw, opts):
+
+        uuid, board = detect_device_info(host, pw, opts)
+        dt_im4p_path = dt_map[board]
+        if not dt_im4p_path.is_file():
+            raise RuntimeError(f"Missing DeviceTree for {board}: {dt_im4p_path}")
+        dt_im4p_bytes, dt_dec_sha = verify_v22_dt_im4p(dt_im4p_path)
+        print(f"  [+] Connected: board={board}, Preboot UUID={uuid}")
+        print(f"  [+] DeviceTree ({board}) OK ({len(dt_im4p_bytes)} B, dec_sha256={dt_dec_sha[:16]})")
+
+        kc_dst = f"/private/preboot/{uuid}/System/Library/Caches/com.apple.kernelcaches/kernelcache"
+        dt_dst = f"/private/preboot/{uuid}/usr/standalone/firmware/devicetree.img4"
+
+        with tempfile.TemporaryDirectory(prefix="yg_pmu_") as td_s:
+            td = Path(td_s)
+            orig_kc_p = td / "kc_orig.img4"
+            orig_dt_p = td / "dt_orig.img4"
+
+            print("[3/5] Pulling current Preboot IMG4s to preserve device IM4M tickets & create backups...")
+            scp_get(host, pw, opts, kc_dst, orig_kc_p)
+            scp_get(host, pw, opts, dt_dst, orig_dt_p)
+            orig_kc_bytes = orig_kc_p.read_bytes()
+            orig_dt_bytes = orig_dt_p.read_bytes()
+
+            mac_bak = backup_root / f"pmu_{uuid}"
+            mac_bak.mkdir(parents=True, exist_ok=True)
+            if not (mac_bak / "kernelcache.orig.img4").exists():
+                (mac_bak / "kernelcache.orig.img4").write_bytes(orig_kc_bytes)
+            if not (mac_bak / "devicetree.orig.img4").exists():
+                (mac_bak / "devicetree.orig.img4").write_bytes(orig_dt_bytes)
+
+            r_bak = ssh_run(
+                host,
+                pw,
+                opts,
+                f"""
+                set -e
+                mkdir -p /var/root/preboot_bak_pmu
+                [ -f /var/root/preboot_bak_pmu/kernelcache.orig ] || cp -p {kc_dst} /var/root/preboot_bak_pmu/kernelcache.orig
+                [ -f /var/root/preboot_bak_pmu/devicetree.orig ] || cp -p {dt_dst} /var/root/preboot_bak_pmu/devicetree.orig
+                sync
+                """,
+                timeout=30,
+            )
+            if r_bak.returncode != 0:
+                raise RuntimeError(f"Failed to back up Preboot on device: {r_bak.stderr.strip()}")
+
+            print("[4/5] Packing AppleD2255PMU kernelcache & DeviceTree with device IM4M tickets...")
+            new_kc_bytes = pack_with_ticket(kc_im4p_bytes, orig_kc_bytes, "krnl")
+            new_dt_bytes = pack_with_ticket(dt_im4p_bytes, orig_dt_bytes, "dtre")
+            new_kc_sha = sha256_bytes(new_kc_bytes)
+            new_dt_sha = sha256_bytes(new_dt_bytes)
+            orig_kc_sha = sha256_bytes(orig_kc_bytes)
+            orig_dt_sha = sha256_bytes(orig_dt_bytes)
+
+            if new_kc_sha == orig_kc_sha and new_dt_sha == orig_dt_sha:
+                print("  [+] Device already has the exact v2.2 AppleD2255PMU kernelcache and DeviceTree.")
+                dev_date = sync_device_clock(host, pw, opts)
+                print(f"  [+] Synced device clock & timed cache ({dev_date}).")
+                return
+
+            new_kc_p = td / "kc_new.img4"
+            new_dt_p = td / "dt_new.img4"
+            new_kc_p.write_bytes(new_kc_bytes)
+            new_dt_p.write_bytes(new_dt_bytes)
+
+            print(f"[5/5] Uploading & atomically installing Preboot images (kc={new_kc_sha[:16]}, dt={new_dt_sha[:16]})...")
+            scp_put(host, pw, opts, new_kc_p, f"{kc_dst}.new")
+            scp_put(host, pw, opts, new_dt_p, f"{dt_dst}.new")
+
+            install_cmd = f"""
+            set -e
+            SHA_BIN=""
+            if [ -x /var/jb/usr/bin/sha256sum ]; then
+              SHA_BIN="/var/jb/usr/bin/sha256sum"
+            elif command -v sha256sum >/dev/null 2>&1; then
+              SHA_BIN="$(command -v sha256sum)"
+            else
+              echo "MISSING_SHA256SUM" >&2
+              rm -f {kc_dst}.new {dt_dst}.new
+              exit 1
+            fi
+            KL=$("$SHA_BIN" {kc_dst}.new)
+            DL=$("$SHA_BIN" {dt_dst}.new)
+            KG="${{KL%% *}}"
+            DG="${{DL%% *}}"
+            if [ "$KG" != "{new_kc_sha}" ] || [ "$DG" != "{new_dt_sha}" ]; then
+              echo "SHA_MISMATCH kc=$KG dt=$DG" >&2
+              rm -f {kc_dst}.new {dt_dst}.new
+              exit 1
+            fi
+            chmod 644 {kc_dst}.new {dt_dst}.new
+            chown 0:0 {kc_dst}.new {dt_dst}.new
+            mv -f {kc_dst}.new {kc_dst}
+            mv -f {dt_dst}.new {dt_dst}
+            FLK=$("$SHA_BIN" {kc_dst})
+            FLD=$("$SHA_BIN" {dt_dst})
+            echo "FINAL_KC=${{FLK%% *}}"
+            echo "FINAL_DT=${{FLD%% *}}"
+            sync
+            """
+            r_inst = ssh_run(host, pw, opts, install_cmd, timeout=45)
+            if r_inst.returncode != 0:
+                raise RuntimeError(f"Preboot atomic install failed:\n{r_inst.stderr.strip()}")
+            if f"FINAL_KC={new_kc_sha}" not in r_inst.stdout or f"FINAL_DT={new_dt_sha}" not in r_inst.stdout:
+                raise RuntimeError(f"Final SHA verification mismatch:\n{r_inst.stdout}")
+
+            dev_date = sync_device_clock(host, pw, opts)
+            print(f"  [+] Installed & verified kernelcache ({new_kc_sha[:16]}) and DeviceTree ({new_dt_sha[:16]})")
+            print(f"  [+] Reset timed RTC cache & synced clock ({dev_date})")
+            print(f"  [+] Original backups preserved on device (/var/root/preboot_bak_pmu/) and Mac ({mac_bak})")
+            print("")
+            print("[+] PMU patch complete! Power off your iPhone 6s, enter DFU mode, and run:")
+            print("      yigitzra1n boot")
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root-dir", default=str(SCRIPT_DIR.parent))
+    ap.add_argument("--kc-im4p", default="")
+    ap.add_argument("--dt-n71map", default="")
+    ap.add_argument("--dt-n71ap", default="")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--restore", action="store_true")
+    ap.add_argument("--check-local", action="store_true")
+    args = ap.parse_args()
+
+    root = Path(args.root_dir)
+    if not args.kc_im4p:
+        args.kc_im4p = str(root / "build/kernelcache.release.n71.im4p")
+    if not args.dt_n71map:
+        args.dt_n71map = str(root / "build/DeviceTree.n71map.im4p")
+    if not args.dt_n71ap:
+        args.dt_n71ap = str(root / "build/DeviceTree.n71ap.im4p")
+
+    if args.check_local:
+        try:
+            verify_v22_kernel_im4p(Path(args.kc_im4p))
+            verify_v22_dt_im4p(Path(args.dt_n71map))
+            verify_v22_dt_im4p(Path(args.dt_n71ap))
+            sys.exit(0)
+        except Exception as exc:
+            print(f"[*] Local PMU artifacts need rebuild: {exc}")
+            sys.exit(1)
+
+    apply_pmu_patch(args)
+
+if __name__ == "__main__":
+    main()

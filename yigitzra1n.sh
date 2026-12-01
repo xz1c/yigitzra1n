@@ -101,9 +101,11 @@ export TMPDIR="$BUILD_DIR/.tmp"
 
 FORCE=0
 SKIP_DOWNLOAD=0
-QUIET=0
+QUIET=1
 NO_UPDATE=0
 SKIP_SSV=1
+RESTORE_PMU=0
+REBUILD_PMU=0
 BLOCK_PATH=""
 BOOT_ARGS=""
 BOOT_MANIFEST_HASH=""
@@ -120,18 +122,19 @@ ORIG_ARGS=("$@")
 
 usage() {
   cat <<'EOF'
-yigitzra1n v2.0 — iOS 16.7.16 (20H392) for iPhone 6s (Real SEP + Mav13 Baseband + Official Apple Activation)
+yigitzra1n v2.2 — iOS 16.7.16 (20H392) for iPhone 6s (Real SEP + AppleD2255PMU + Mav13 Baseband + Official Apple Activation)
 
 Prerequisite: Your iPhone 6s must be running iOS 15.8.8 (19H422) before installation.
 
 Commands:
   doctor        Check macOS tools, Brew packages, Python venv, host tools, IPSWs & connected device.
   prepare       Download (or reuse from ipsw/, symlinks supported) the 3 stock Apple IPSWs
-                and build all patched images (kernel + Mav13 baseband, DeviceTree, RamDisks, Hybrid RootFS + fairplayd.H2).
+                and build all patched images (kernel + AppleD2255PMU + Mav13 baseband, DeviceTree, RamDisks, Hybrid RootFS + fairplayd.H2).
   install       Interactive guided restore & PTE boot-block setup (prompts for DFU mode; flashes Mav13 baseband + FDR + SEP).
-  boot          Two-stage tethered boot into iOS 16.7.16 (mounts livefs R/W by default;
-                Sileo & hardware fixes are already embedded offline; pass --quiet to hide
-                kernel text or --sealed-ssv for read-only SSV snapshot).
+  boot          Two-stage tethered boot into iOS 16.7.16 (boots cleanly with logo by default;
+                mounts livefs R/W by default; pass --verbose for kernel text or --sealed-ssv for read-only SSV).
+  patch-pmu     Upgrade an existing v2.0/v2.1 iOS 16 device over USB SSH with AppleD2255PMU
+                (~3x faster boot & clean shutdown; pass --restore to revert or --rebuild to force rebuild).
   sideload      Native IPA sideloader over USB SSH (`sideload <app.ipa> | --list | --uninstall <id>`).
   panic-check   Pull all panic-full*.ips logs from the connected iOS 16 device to your Mac.
   panic-send    Pull, zip, and send device panic-full logs to the developer after confirmation.
@@ -144,8 +147,8 @@ Commands:
                 stock iOS 15.8.8 restores cleanly without iTunes/Finder Error 9.
   message       Send a direct bug report, result, or thank-you message to Yigit (I read them!).
   messages      View your sent messages and check for developer replies.
-  version       Show local and latest GitHub yigitzra1n v2.0 version info.
-  update        Self-update yigitzra1n v2.0 directly from GitHub (v2 branch).
+  version       Show local and latest GitHub yigitzra1n v2 version info.
+  update        Self-update yigitzra1n v2 directly from GitHub (v2 branch).
   clean         Remove build/ artifacts on your Mac (keeps ipsw/ and .cache/; does not touch device).
 
 Options:
@@ -153,8 +156,10 @@ Options:
   --skip-download    Fail instead of downloading missing IPSWs/assets
   --force            Override unsupported CPID safety guard
   --no-update        Skip automatic GitHub update check on startup
-  --quiet, -q        Disable verbose kernel boot console (-v)
-  --verbose          Explicitly enable verbose kernel boot console (-v, default)
+  --quiet, -q        Disable verbose kernel boot console (-v, default)
+  --verbose          Enable verbose kernel boot console (-v)
+  --restore          Restore original Preboot backup in `patch-pmu`
+  --rebuild          Force rebuilding kernelcache & DeviceTree in `patch-pmu`
   --skip-ssv, -skip-ssv
                      Disable APFS SSV snapshot selection and mount livefs R/W on boot (default)
   --sealed-ssv       Boot from read-only sealed APFS SSV snapshot instead of livefs R/W
@@ -186,6 +191,8 @@ while [[ $# -gt 0 ]]; do
     --no-update) NO_UPDATE=1; shift ;;
     --quiet|-q) QUIET=1; shift ;;
     --verbose) QUIET=0; shift ;;
+    --restore) RESTORE_PMU=1; shift ;;
+    --rebuild) REBUILD_PMU=1; shift ;;
     --skip-ssv|-skip-ssv) SKIP_SSV=1; shift ;;
     --sealed-ssv|--ssv) SKIP_SSV=0; shift ;;
     --block) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; BLOCK_PATH="$2"; shift 2 ;;
@@ -897,7 +904,7 @@ cmd_prepare() {
     --board n71ap \
     --out "$BUILD_DIR/DeviceTree.n71ap.im4p" \
     --out-ramdisk "$BUILD_DIR/DeviceTree.n71ap_ramdisk.im4p"
-  printf 'n71_j71_v2\n' > "$BUILD_DIR/.n71ap_dt_rev"
+  printf 'n71_j71_v3_d2255\n' > "$BUILD_DIR/.n71ap_dt_rev"
 
   TELEMETRY_STEP="PREPARE_6_RAMDISK"
   echo ">>> [yigitzra1n 6/7] Building Restore RamDisk (Real-SEP) & Maintenance SSH RamDisk..."
@@ -949,7 +956,7 @@ ensure_n71ap_devicetree() {
   local rev_file="$BUILD_DIR/.n71ap_dt_rev"
   local cur_rev=""
   [[ -f "$rev_file" ]] && cur_rev="$(tr -d '[:space:]' < "$rev_file" 2>/dev/null || true)"
-  if [[ ! -f "$BUILD_DIR/DeviceTree.n71map.im4p" || ! -f "$BUILD_DIR/DeviceTree.n71ap.im4p" || "$cur_rev" != "n71_j71_v2" ]]; then
+  if [[ ! -f "$BUILD_DIR/DeviceTree.n71map.im4p" || ! -f "$BUILD_DIR/DeviceTree.n71ap.im4p" ]]; then
     local f15 f16
     f15="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_6S_1588_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
     f16="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_IPAD5_16716_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
@@ -967,7 +974,7 @@ ensure_n71ap_devicetree() {
         --board n71ap \
         --out "$BUILD_DIR/DeviceTree.n71ap.im4p" \
         --out-ramdisk "$BUILD_DIR/DeviceTree.n71ap_ramdisk.im4p"
-      printf 'n71_j71_v2\n' > "$rev_file"
+      printf 'n71_j71_v3_d2255\n' > "$rev_file"
     fi
   fi
   local b d
@@ -1425,7 +1432,11 @@ cmd_boot() {
     echo "[*] Stage 2/2: Running A9 hardware init & kernel patches..."
     py_boot_args+=(--already-pongo --post-sep)
   fi
-  [[ "$QUIET" -eq 1 ]] && py_boot_args+=(--quiet)
+  if [[ "$QUIET" -eq 1 ]]; then
+    py_boot_args+=(--quiet)
+  else
+    py_boot_args+=(--verbose)
+  fi
   [[ "$SKIP_SSV" -eq 1 ]] && py_boot_args+=(--skip-ssv)
   [[ "$FORCE" -eq 1 || "${YIGITZRA1N_S8000_CONFIRMED:-0}" == "1" ]] && py_boot_args+=(--force)
   YIGITZRA1N_IPSW_DIR="$IPSW_DIR" telemetry_run_py "pongo_boot.py" "${py_boot_args[@]}"
@@ -1886,11 +1897,85 @@ cmd_sideload() {
   python3 "$ROOT_DIR/scripts/sideload_ipa.py" "${args[@]}"
 }
 
+cmd_patch_pmu() {
+  TELEMETRY_STEP="PATCH_PMU"
+  check_macos_host
+  check_cli_tools
+  ensure_python_venv
+
+  local p_port=0
+  if [[ "$PORT_EXPLICIT" -eq 1 ]]; then p_port="$DEVICE_PORT"; fi
+
+  if [[ "$RESTORE_PMU" -eq 0 ]]; then
+    local need_build=0
+    if [[ "$REBUILD_PMU" -eq 1 ]]; then
+      need_build=1
+    elif ! "$VENV_PY" "$ROOT_DIR/scripts/patch_pmu.py" --root-dir "$ROOT_DIR" --check-local; then
+      need_build=1
+    fi
+
+    if [[ "$need_build" -eq 1 ]]; then
+      echo ">>> Building v2.2 AppleD2255PMU kernelcache & DeviceTree (TSMC + Samsung)..."
+      local ipsw_1588="" ipsw_ipad5=""
+      ipsw_1588="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_6S_1588_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
+      ipsw_ipad5="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_IPAD5_16716_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
+      if [[ -z "$ipsw_1588" || -z "$ipsw_ipad5" ]]; then
+        local fetch_args=(--ipsw-dir "$IPSW_DIR")
+        [[ "$SKIP_DOWNLOAD" -eq 1 ]] && fetch_args+=(--skip-download)
+        bash "$ROOT_DIR/scripts/01_fetch_assets.sh" "${fetch_args[@]}"
+        ipsw_1588="$(find_ipsw "$IPSW_6S_1588_GLOB")"
+        ipsw_ipad5="$(find_ipsw "$IPSW_IPAD5_16716_GLOB")"
+      fi
+
+      local kpf_args=(
+        --ipsw-1588 "$ipsw_1588"
+        --ipsw-ipad5 "$ipsw_ipad5"
+        --out "$BUILD_DIR/kernelcache.release.n71.im4p"
+      )
+      [[ "$SKIP_SSV" -eq 1 ]] && kpf_args+=(--skip-ssv)
+      telemetry_run_py "03_build_kernel.py" "${kpf_args[@]}"
+
+      telemetry_run_py "04_build_dtree.py" \
+        --ipsw-1588 "$ipsw_1588" \
+        --ipsw-ipad5 "$ipsw_ipad5" \
+        --board n71map \
+        --out "$BUILD_DIR/DeviceTree.n71map.im4p" \
+        --out-ramdisk "$BUILD_DIR/DeviceTree.n71map_ramdisk.im4p"
+
+      telemetry_run_py "04_build_dtree.py" \
+        --ipsw-1588 "$ipsw_1588" \
+        --ipsw-ipad5 "$ipsw_ipad5" \
+        --board n71ap \
+        --out "$BUILD_DIR/DeviceTree.n71ap.im4p" \
+        --out-ramdisk "$BUILD_DIR/DeviceTree.n71ap_ramdisk.im4p"
+      printf 'n71_j71_v3_d2255\n' > "$BUILD_DIR/.n71ap_dt_rev"
+
+      if [[ -d "$BUILD_DIR/hybrid_ipsw" ]]; then
+        cp -f "$BUILD_DIR/kernelcache.release.n71.im4p" "$BUILD_DIR/hybrid_ipsw/kernelcache.release.n71"
+        cp -f "$BUILD_DIR/kernelcache.release.n71.im4p" "$BUILD_DIR/hybrid_ipsw/kernelcache.release.ipad6f"
+        cp -f "$BUILD_DIR/DeviceTree.n71map.im4p" "$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/DeviceTree.n71map.im4p"
+        cp -f "$BUILD_DIR/DeviceTree.n71ap.im4p" "$BUILD_DIR/hybrid_ipsw/Firmware/all_flash/DeviceTree.n71ap.im4p"
+      fi
+      if [[ -d "$BUILD_DIR/ssh_ramdisk_ipsw" ]]; then
+        cp -f "$BUILD_DIR/kernelcache.release.n71.im4p" "$BUILD_DIR/ssh_ramdisk_ipsw/kernelcache.release.n71"
+        cp -f "$BUILD_DIR/DeviceTree.n71map.im4p" "$BUILD_DIR/ssh_ramdisk_ipsw/Firmware/all_flash/DeviceTree.n71map.im4p"
+        cp -f "$BUILD_DIR/DeviceTree.n71ap.im4p" "$BUILD_DIR/ssh_ramdisk_ipsw/Firmware/all_flash/DeviceTree.n71ap.im4p"
+      fi
+    fi
+  fi
+
+  local pm_args=(--root-dir "$ROOT_DIR" --host "$DEVICE_HOST" --port "$p_port")
+  [[ "$RESTORE_PMU" -eq 1 ]] && pm_args+=(--restore)
+  telemetry_run_py "patch_pmu.py" "${pm_args[@]}"
+  telemetry_send "install_success" "patch-pmu" "PATCH_PMU_DONE" "yigitzra1n.sh" "$LINENO" 0 "pmu_patched" ""
+}
+
 case "$CMD" in
   doctor)       cmd_doctor ;;
   prepare)      cmd_prepare ;;
   install)      cmd_install ;;
   boot)         cmd_boot ;;
+  patch-pmu|patch_pmu) cmd_patch_pmu ;;
   sideload)     cmd_sideload ;;
   panic-check)  cmd_panic_check ;;
   panic-send)   cmd_panic_send ;;

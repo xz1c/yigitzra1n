@@ -1,16 +1,17 @@
-# yigitzra1n v2.0
+# yigitzra1n v2.2
 
-**iOS 16.7.16 for iPhone 6s — Real SEP, Baseband, and Official Apple Activation**
+**iOS 16.7.16 for iPhone 6s — Real SEP, AppleD2255PMU, Baseband, and Official Apple Activation**
 
 > [English](#what-works) · [Türkçe](#türkçe)
 
-yigitzra1n v2.0 is an open-source tool that installs and tethered-boots iOS 16.7.16 on the 4.7-inch iPhone 6s, which Apple officially dropped after iOS 15.
+yigitzra1n v2.2 is an open-source tool that installs and tethered-boots iOS 16.7.16 on the 4.7-inch iPhone 6s, which Apple officially dropped after iOS 15.
 
-It has come a long way since the SEP-less activation bypass days of v1.xx. In v2.0, you get real SEP, real baseband, and official Apple activation. All patches are baked straight into the RootFS during image preparation, so you don't need to run any post-install patch scripts. You just set it up like a regular iPhone.
+It has come a long way since the SEP-less activation bypass days of v1.xx. In v2, you get real SEP, real `AppleD2255PMU`, real baseband, and official Apple activation. All patches are baked straight into the RootFS and kernelcache during image preparation, so you don't need to run any post-install patch scripts. You just set it up like a regular iPhone.
 
 ## What works
 
 - **Real Secure Enclave (SEP):** Passcode, Keychain, App Store, iCloud, and official Apple services run on real SEP.
+- **Real PMU & Hardware RTC (`AppleD2255PMU`):** ~3x faster boot, clean shutdown without `Halt/Restart Timed Out` panics, and accurate hardware clock from boot.
 - **Baseband:** You can insert a SIM card and get cellular signal. Mobile data works fine; calls and SMS have known issues.
 - **Hardware:** Wi-Fi, Bluetooth, camera, display, touch, speaker, mic, Taptic Engine, battery percentage/charging, and location services all work.
 - **Pre-installed offline:** Sileo, OpenSSH, and all system patches are embedded during setup.
@@ -85,11 +86,24 @@ Whenever the phone powers off completely, put it into DFU mode and run:
 ./yigitzra1n.sh boot
 ```
 
-- Hide verbose boot text: `./yigitzra1n.sh boot --quiet`
+- Clean logo boot (no verbose kernel text) is now the default.
+- Show verbose kernel boot text: `./yigitzra1n.sh boot --verbose`
 - Boot with a read-only sealed SSV snapshot: `./yigitzra1n.sh boot --sealed-ssv`
+
+### Upgrading an existing v2.0 / v2.1 device (`patch-pmu`)
+
+If you already installed yigitzra1n v2.0 or v2.1, you don't need to wipe or reinstall to get `AppleD2255PMU` (~3x faster boot & clean shutdown). Update the tool, plug in your booted iOS 16 iPhone 6s over USB, and run:
+
+```bash
+./yigitzra1n.sh update
+./yigitzra1n.sh patch-pmu
+```
+
+This builds the v2.2 kernelcache and DeviceTree, backs up your existing Preboot images, preserves your device `IM4M` tickets, installs over USB SSH, and resets the RTC/clock cache. Pass `--restore` to revert to the backup or `--rebuild` to force a fresh rebuild.
 
 ## Other Commands
 
+- `./yigitzra1n.sh patch-pmu` — Apply the v2.2 `AppleD2255PMU` upgrade to an existing v2.0/v2.1 device over USB SSH (`--restore`, `--rebuild`).
 - `./yigitzra1n.sh export-block` — Back up your device-specific boot block *(recommended)*.
 - `./yigitzra1n.sh import-block <file.bin>` — Restore a backed-up boot block.
 - `./yigitzra1n.sh sideload <app.ipa>` — Sideload `.ipa` files directly over USB (`--list`, `--uninstall <id>`).
@@ -120,6 +134,7 @@ Use at your own risk — always back up your data first.
 This project didn't happen in isolation — huge thanks to the researchers, developers, and testers behind the exploits, tools, and testing work:
 
 - **Yusuf Aker** ([TikTok: @yusuftech.ipsw](https://www.tiktok.com/@yusuftech.ipsw)) — Thanks for testing on a real Samsung A9 device, dumping logs/keys, and directly pushing Samsung A9 support forward.
+- **drift0x / plusra1n** ([GitHub: drift0x/plusra1n](https://github.com/drift0x/plusra1n)) — Thanks for the `AppleD2255PMU` kernel transplant reference.
 - **checkm8 BootROM Exploit:** [axi0mX](https://github.com/axi0mX)
 - **blackbird SEPROM Exploit:** Pangu Team & [littlelailo](https://github.com/littlelailo)
 - **PongoOS & checkra1n:** checkra1n team
@@ -132,15 +147,16 @@ This project didn't happen in isolation — huge thanks to the researchers, deve
 <a id="türkçe"></a>
 # Türkçe
 
-**iPhone 6s için iOS 16.7.16 — Gerçek SEP, Baseband ve Apple Aktivasyonu**
+**iPhone 6s için iOS 16.7.16 — Gerçek SEP, AppleD2255PMU, Baseband ve Apple Aktivasyonu**
 
-yigitzra1n v2.0, resmi olarak iOS 15'te kalan 4.7 inç iPhone 6s cihazınıza iOS 16.7.16 kurup tethered şekilde açmanızı sağlayan açık kaynaklı bir araçtır.
+yigitzra1n v2.2, resmi olarak iOS 15'te kalan 4.7 inç iPhone 6s cihazınıza iOS 16.7.16 kurup tethered şekilde açmanızı sağlayan açık kaynaklı bir araçtır.
 
-v1.xx sürümlerindeki SEP'siz activation bypass döneminden bu yana çok yol katetti. Artık v2.0'da gerçek SEP, gerçek baseband ve resmi Apple aktivasyonu çalışıyor. Tüm yamalar daha imaj hazırlanırken RootFS'e baştan gömülü şekilde geliyor; kurulumdan sonra ayrıca yama veya aktivasyon yapmanız gerekmiyor. Telefonu sıradan bir iPhone gibi kuruyorsunuz.
+v1.xx sürümlerindeki SEP'siz activation bypass döneminden bu yana çok yol katetti. Artık v2'de gerçek SEP, gerçek `AppleD2255PMU`, gerçek baseband ve resmi Apple aktivasyonu çalışıyor. Tüm yamalar daha imaj hazırlanırken RootFS ve çekirdeğe baştan gömülü şekilde geliyor; kurulumdan sonra ayrıca yama veya aktivasyon yapmanız gerekmiyor. Telefonu sıradan bir iPhone gibi kuruyorsunuz.
 
 ## Ne çalışıyor?
 
 - **Gerçek Secure Enclave (SEP):** Parola, Keychain, App Store, iCloud ve resmi Apple servisleri gerçek SEP ile çalışıyor.
+- **Gerçek PMU ve Donanımsal RTC (`AppleD2255PMU`):** ~3 kat daha hızlı açılış, `Halt/Restart Timed Out` paniği olmadan temiz kapanma ve açılıştan itibaren doğru donanım saati.
 - **Baseband:** SIM kart takılıp şebeke alınabiliyor, mobil internet sorunsuz çalışıyor. Arama ve SMS tarafında bilinen sorunlar var.
 - **Donanım:** Wi-Fi, Bluetooth, kamera, ekran, dokunmatik, hoparlör, mikrofon, Taptic Engine, pil yüzdesi/şarj ve konum servisleri çalışıyor.
 - **Offline gömülü gelenler:** Sileo, OpenSSH ve tüm sistem yamaları kurulum imajına baştan işleniyor.
@@ -215,11 +231,24 @@ Telefon tamamen kapandığında DFU moduna alıp şu komutu çalıştırın:
 ./yigitzra1n.sh boot
 ```
 
-- Açılıştaki sistem yazılarını gizlemek için: `./yigitzra1n.sh boot --quiet`
+- Varsayılan açılış artık temiz logolu / sessiz moddadır (kernel yazıları gizli).
+- Açılıştaki sistem yazılarını görmek için: `./yigitzra1n.sh boot --verbose`
 - Salt-okunur mühürlü SSV ile açmak için: `./yigitzra1n.sh boot --sealed-ssv`
+
+### Mevcut v2.0 / v2.1 kurulumunu yükseltme (`patch-pmu`)
+
+Telefonunuzda zaten yigitzra1n v2.0 veya v2.1 kuruluysa `AppleD2255PMU` (~3 kat daha hızlı boot ve temiz kapanma) için sıfırdan kurulum yapmanıza gerek yok. Aracı güncelleyip açık iOS 16 cihazınızı USB ile bağlayın ve çalıştırın:
+
+```bash
+./yigitzra1n.sh update
+./yigitzra1n.sh patch-pmu
+```
+
+Bu komut v2.2 çekirdeğini ve DeviceTree'yi hazırlar, mevcut Preboot dosyalarınızı yedekler, cihazınızın `IM4M` biletlerini koruyarak USB SSH üzerinden yazar ve RTC/saat önbelleğini sıfırlar. Geri dönmek için `--restore`, yeniden derlemek için `--rebuild` kullanabilirsiniz.
 
 ## Diğer Komutlar
 
+- `./yigitzra1n.sh patch-pmu` — Mevcut v2.0/v2.1 kurulumuna USB SSH üzerinden v2.2 `AppleD2255PMU` yükseltmesi uygular (`--restore`, `--rebuild`).
 - `./yigitzra1n.sh export-block` — Cihazınıza özel boot bloğunu yedekler *(yedeğini almanız iyi olur)*.
 - `./yigitzra1n.sh import-block <dosya.bin>` — Yedeklediğiniz boot bloğunu geri yükler.
 - `./yigitzra1n.sh sideload <uygulama.ipa>` — USB üzerinden doğrudan `.ipa` kurar (`--list`, `--uninstall <id>`).
@@ -250,6 +279,7 @@ Tüm sorumluluk kullanıcıya aittir; işleme başlamadan önce verilerinizi yed
 Bu proje tek başına çıkmadı; arka plandaki açıkları, araçları ve test yükünü sırtlayan insanlara kocaman teşekkürler:
 
 - **Yusuf Aker** ([TikTok: @yusuftech.ipsw](https://www.tiktok.com/@yusuftech.ipsw)) — Sabırla gerçek Samsung A9 cihazında test yaptığı, log/anahtar çıkarıp Samsung desteğinin ilerlemesine doğrudan omuz verdiği için teşekkürler.
+- **drift0x / plusra1n** ([GitHub: drift0x/plusra1n](https://github.com/drift0x/plusra1n)) — `AppleD2255PMU` çekirdek nakli referansı için teşekkürler.
 - **checkm8 BootROM Açığı:** [axi0mX](https://github.com/axi0mX)
 - **blackbird SEPROM Açığı:** Pangu Team & [littlelailo](https://github.com/littlelailo)
 - **PongoOS & checkra1n:** checkra1n ekibi

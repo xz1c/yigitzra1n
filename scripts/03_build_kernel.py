@@ -75,8 +75,6 @@ BASE_KERNEL_PATCHES = [
         "AppleSEPKeyStore SEP-less patch #10 (fake BAG1 locker)",
     ),
     (0x1C9B2DC, "480e0037", "1f2003d5", "apfs.kext handle_mount unencrypted volume allow"),
-    (0x1DB1C94, "800000b4", "1f2003d5", "AppleOLYHALPortInterfacePCIe Wi-Fi function-reg_on bypass #1"),
-    (0x1DB1D98, "680240f9084140f9", "0000805206000014", "AppleOLYHALPortInterfacePCIe Wi-Fi setPowerEnable NULL guard #2"),
     (0x1DF08F8, "ff0302d1fa6703a9", "000080d2c0035fd6", "AppleCredentialManager SEP-less bypass"),
     (0x2329258, "40050034", "36000014", "IOWatchdog disable"),
 ]
@@ -275,7 +273,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="kc16_v6_") as tmp_s:
         tmp = Path(tmp_s)
-        print(f"[1/8] Extracting {kc16_member} (16.7.16) and {kc15_member} (15.8.8)...")
+        print(f"[1/9] Extracting {kc16_member} (16.7.16) and {kc15_member} (15.8.8)...")
         fourcc, desc, extra, kc16_raw = extract_kernel_from_ipsw(Path(args.ipsw_ipad5), kc16_member)
         _, _, _, kc15_raw = extract_kernel_from_ipsw(Path(args.ipsw_1588), kc15_member)
         assert extra and len(extra) == 49152, f"Expected 49152-byte KPP extra, got {len(extra) if extra else 0}"
@@ -283,7 +281,7 @@ def main() -> None:
         kc15_dec = tmp / "kc15.dec"
         kc15_dec.write_bytes(kc15_raw)
 
-        print(f"[2/8] Applying {len(BASE_KERNEL_PATCHES) - len(SEP_LESS_PATCH_OFFSETS)} hardware/Wi-Fi base patches (SEP-less bypasses omitted) + AppleMultitouchSPIC1F15 personality...")
+        print(f"[2/9] Applying {len(BASE_KERNEL_PATCHES) - len(SEP_LESS_PATCH_OFFSETS)} hardware base patches (SEP-less bypasses omitted) + AppleMultitouchSPIC1F15 personality...")
         buf = bytearray(kc16_raw)
         active_base = [p for p in BASE_KERNEL_PATCHES if p[0] not in SEP_LESS_PATCH_OFFSETS]
         apply_patches(buf, active_base)
@@ -291,7 +289,7 @@ def main() -> None:
         kc_base = tmp / "kc16_base.dec"
         kc_base.write_bytes(buf)
 
-        print("[3/8] Relinking AppleCS35L19Amp (speaker/Taptic) from 15.8.8 -> 16.7.16 (in-place)...")
+        print("[3/9] Relinking AppleCS35L19Amp (speaker/Taptic) from 15.8.8 -> 16.7.16 (in-place)...")
         kc_cs35 = tmp / "kc16_cs35.dec"
         subprocess.run(
             [
@@ -306,7 +304,7 @@ def main() -> None:
             check=True,
         )
 
-        print("[4/8] Relinking AppleCS42L71Audio (audio/mic) from 15.8.8 -> 16.7.16 (in-place)...")
+        print("[4/9] Relinking AppleCS42L71Audio (audio/mic) from 15.8.8 -> 16.7.16 (in-place)...")
         kc_cs42 = tmp / "kc16_cs42.dec"
         subprocess.run(
             [
@@ -321,7 +319,7 @@ def main() -> None:
             check=True,
         )
 
-        print("[5/8] Grafting native 20H392 Mav13 PCIe baseband kexts (N71 + PCI + MAVControl + MAVPDP + D2255 GPIO)...")
+        print("[5/9] Grafting native 20H392 Mav13 PCIe baseband kexts (N71 + PCI + MAVControl + MAVPDP + D2255 GPIO)...")
         kc_bb = tmp / "kc16_bb.dec"
         subprocess.run(
             [
@@ -333,14 +331,28 @@ def main() -> None:
             check=True,
         )
 
-        print("[6/8] Applying proven v1.21 AppleARMPMU Site1/2/3 (num-docks==0 guard) & AOP v6 patches...")
-        aop_buf = bytearray(kc_bb.read_bytes())
+        print("[6/9] Relinking AppleD2255PMU (PMU + RTC + clean shutdown) from 15.8.8 -> 16.7.16 (in-place)...")
+        kc_pmu = tmp / "kc16_pmu.dec"
+        subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_DIR / "relink_d2255.py"),
+                "--kc15", str(kc15_dec),
+                "--kc16", str(kc_bb),
+                "--out", str(kc_pmu),
+                "--bindings", str(SCRIPT_DIR / "d2255_bindings_20h392.json"),
+            ],
+            check=True,
+        )
+
+        print("[7/9] Applying proven AppleARMPMU Site1/2/3/4 (num-docks==0 guard) & AOP v6 patches...")
+        aop_buf = bytearray(kc_pmu.read_bytes())
         active_late = [p for p in LATE_KERNEL_PATCHES if p[0] not in LATE_SKIP_OFFSETS]
         apply_patches(aop_buf, active_late)
         kc_aop = tmp / "kc16_aop.dec"
         kc_aop.write_bytes(aop_buf)
 
-        print("[7/8] Applying Kernel64Patcher (-e -h: SSV seal & iOS 16 root-hash bypass)...")
+        print("[8/9] Applying Kernel64Patcher (-e -h: SSV seal & iOS 16 root-hash bypass)...")
         kc_k64 = tmp / "kc16_k64.dec"
         subprocess.run(
             [str(HOST_BIN_DIR / "Kernel64Patcher"), str(kc_aop), str(kc_k64), "-e", "-h"],
@@ -349,10 +361,10 @@ def main() -> None:
 
         final_buf = bytearray(kc_k64.read_bytes())
         if args.skip_ssv:
-            print("[8/8] Applying targeted APFS livefs/root-hash patches (--skip-ssv static)...")
+            print("[9/9] Applying targeted APFS livefs/root-hash patches (--skip-ssv static)...")
             apply_patches(final_buf, APFS_SSV_LIVEFS_PATCHES)
         else:
-            print("[8/8] Keeping dynamic APFS SSV hooks (default boot mounts livefs R/W; pass '--sealed-ssv' for sealed snapshot)...")
+            print("[9/9] Keeping dynamic APFS SSV hooks (default boot mounts livefs R/W; pass '--sealed-ssv' for sealed snapshot)...")
 
         print("[+] Packing LZSS IM4P with 49152-byte KPP extra and verifying round-trip...")
         out_im4p = pyimg4.IM4P(fourcc=fourcc, description=desc, payload=bytes(final_buf))
