@@ -76,7 +76,6 @@ EOF
   fi
 }
 
-# Clear macOS quarantine on bundled tools/scripts so users who only unquarantined yigitzra1n.sh don't hit EPERM
 if command -v xattr >/dev/null 2>&1; then
   xattr -dr com.apple.quarantine "$ROOT_DIR/tools" "$ROOT_DIR/scripts" 2>/dev/null || true
 fi
@@ -99,7 +98,7 @@ export TMPDIR="$BUILD_DIR/.tmp"
 FORCE=0
 SKIP_DOWNLOAD=0
 QUIET=0
-NO_UPDATE=1
+NO_UPDATE=0
 SKIP_SSV=1
 BLOCK_PATH=""
 BOOT_ARGS=""
@@ -141,8 +140,8 @@ Commands:
                 stock iOS 15.8.8 restores cleanly without iTunes/Finder Error 9.
   message       Send a direct bug report, result, or thank-you message to Yigit (I read them!).
   messages      View your sent messages and check for developer replies.
-  version       Show local yigitzra1n v2.0 version info.
-  update        Self-update when configured with your v2.0 repository URL (disabled by default to protect local builds).
+  version       Show local and latest GitHub yigitzra1n v2.0 version info.
+  update        Self-update yigitzra1n v2.0 directly from GitHub (v2 branch).
   clean         Remove build/ artifacts on your Mac (keeps ipsw/ and .cache/; does not touch device).
 
 Options:
@@ -273,13 +272,10 @@ if [[ "$CMD" == "version" ]]; then
 fi
 
 if [[ "$CMD" == "update" ]]; then
-  if [[ "${YIGITZRA1N_ALLOW_UNSAFE_UPDATE:-0}" != "1" ]]; then
-    echo "[INFO] 'update' is disabled by default in yigitzra1n v2.0 until your v2.0 GitHub URL is configured in scripts/self_update.py." >&2
-    echo "       Use 'git pull' inside this repository or pass YIGITZRA1N_ALLOW_UNSAFE_UPDATE=1." >&2
-    exit 0
-  fi
   run_self_update "apply"
-  exit $?
+  upd_exit=$?
+  ensure_global_launcher_and_path
+  exit "$upd_exit"
 fi
 
 if [[ "$CMD" != "clean" && "$CMD" != "version" ]]; then
