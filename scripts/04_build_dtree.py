@@ -83,8 +83,20 @@ def build_valid_chrp_nvram(size: int = 0x2000) -> bytes:
     return bytes(buf)
 
 def extract_dt_from_ipsw(ipsw_path: Path, member: str) -> bytes:
-    with zipfile.ZipFile(ipsw_path, "r") as zf:
-        im = pyimg4.IM4P(zf.read(member))
+    try:
+        with zipfile.ZipFile(ipsw_path, "r") as zf:
+            im = pyimg4.IM4P(zf.read(member))
+    except zipfile.BadZipFile as exc:
+        raise RuntimeError(
+            f"Corrupted or incomplete IPSW archive: {ipsw_path.name} ({exc}). "
+            f"Delete this file from ipsw/ and re-run prepare."
+        ) from None
+    except KeyError:
+        raise RuntimeError(
+            f"Missing '{member}' inside {ipsw_path.name}. "
+            f"This IPSW is either corrupted or for the wrong device (e.g. iPhone 6s Plus instead of 4.7-inch iPhone 6s). "
+            f"Delete it from ipsw/ and let prepare download the stock IPSW."
+        ) from None
     im.payload.decompress()
     return bytes(im.payload.data)
 

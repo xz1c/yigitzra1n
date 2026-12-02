@@ -93,11 +93,39 @@ MNT_IP8="$TMP_MNT/mnt_ip8"
 MNT_IP8_SYS="$TMP_MNT/mnt_ip8_sys"
 MNT_IP8_APP="$TMP_MNT/mnt_ip8_app"
 
+detach_mount_retry() {
+  local m="$1"
+  local real_m i
+  [[ -d "$m" ]] || return 0
+  real_m="$(cd "$m" 2>/dev/null && pwd -P || printf '%s' "$m")"
+  mount | grep -Fq " on $real_m " || return 0
+  sync
+  for i in 1 2 3 4 5; do
+    if hdiutil detach "$real_m" >/dev/null 2>&1; then
+      return 0
+    fi
+    mount | grep -Fq " on $real_m " || return 0
+    sleep 2
+  done
+  for i in 1 2; do
+    if hdiutil detach -force "$real_m" >/dev/null 2>&1; then
+      return 0
+    fi
+    mount | grep -Fq " on $real_m " || return 0
+    sleep 1
+  done
+  diskutil unmount force "$real_m" >/dev/null 2>&1 || true
+  hdiutil detach -force "$real_m" >/dev/null 2>&1 || true
+  if mount | grep -Fq " on $real_m "; then
+    echo "[ERROR] Failed to detach mounted image at $real_m (volume is still busy)." >&2
+    return 1
+  fi
+  return 0
+}
+
 detach_if_mounted() {
   local m="$1"
-  if [[ -d "$m" ]] && mount | grep -Fq " on $m "; then
-    hdiutil detach "$m" >/dev/null 2>&1 || hdiutil detach -force "$m" >/dev/null 2>&1 || true
-  fi
+  detach_mount_retry "$m" >/dev/null 2>&1 || true
 }
 
 cleanup() {
@@ -296,12 +324,12 @@ hdiutil convert "$TMP_WORK/dmgs/ipad5_os.dmg" -format UDSP -o "$SPARSE"
 rm -f "$TMP_WORK/dmgs/ipad5_os.dmg"
 hdiutil resize -size 8500m "$SPARSE" >/dev/null
 
-hdiutil attach -owners on -readwrite -noverify -noautoopen -mountpoint "$MNT_R16" "$SPARSE" >/dev/null
+hdiutil attach -owners on -readwrite -noverify -noautoopen -nobrowse -mountpoint "$MNT_R16" "$SPARSE" >/dev/null
 
 extract_zip_entry "$IPSW_IPAD5" "$IPAD_SYS" "$TMP_WORK/dmgs/ipad5_sys.dmg" "iPad 5 Cryptex SystemOS ($IPAD_SYS)"
 extract_zip_entry "$IPSW_IPAD5" "$IPAD_APP" "$TMP_WORK/dmgs/ipad5_app.dmg" "iPad 5 Cryptex AppOS ($IPAD_APP)"
-hdiutil attach -readonly -noverify -noautoopen -mountpoint "$MNT_SYS" "$TMP_WORK/dmgs/ipad5_sys.dmg" >/dev/null
-hdiutil attach -readonly -noverify -noautoopen -mountpoint "$MNT_APP" "$TMP_WORK/dmgs/ipad5_app.dmg" >/dev/null
+hdiutil attach -readonly -noverify -noautoopen -nobrowse -mountpoint "$MNT_SYS" "$TMP_WORK/dmgs/ipad5_sys.dmg" >/dev/null
+hdiutil attach -readonly -noverify -noautoopen -nobrowse -mountpoint "$MNT_APP" "$TMP_WORK/dmgs/ipad5_app.dmg" >/dev/null
 
 echo "  [*] Merging SystemOS + AppOS Cryptexes into Hybrid RootFS..."
 rm -rf "$MNT_R16/System/Cryptexes/OS" "$MNT_R16/System/Cryptexes/App"
@@ -337,7 +365,7 @@ copy_if_exists() {
 
 echo "=== [4/7] Copying iPhone 6s 15.8.8 Hardware Firmware, Thermal Profile, Camera ISP Profiles, Audio Tunings & AOP ==="
 extract_zip_entry "$IPSW_1588" "$I15_OS" "$TMP_WORK/dmgs/i15_os.dmg" "iPhone 6s 15.8.8 RootFS ($I15_OS)"
-hdiutil attach -readonly -noverify -noautoopen -mountpoint "$MNT_R15" "$TMP_WORK/dmgs/i15_os.dmg" >/dev/null
+hdiutil attach -readonly -noverify -noautoopen -nobrowse -mountpoint "$MNT_R15" "$TMP_WORK/dmgs/i15_os.dmg" >/dev/null
 rsync -aq --ignore-existing "$MNT_R15/usr/share/firmware/" "$MNT_R16/usr/share/firmware/" >/dev/null 2>&1
 if [[ -d "$MNT_R15/usr/lib/bbmasks" ]]; then
   mkdir -p "$MNT_R16/usr/lib/bbmasks"
@@ -389,14 +417,14 @@ chmod 644 "$MNT_R16/usr/local/share/firmware/s8000aop.bin"
 
 echo "=== [5/7] Integrating iPhone 8 (16.7.16) iPhone UI Layer, Carrier Bundles, Keyboard, Wallpapers & Ringtones ==="
 extract_zip_entry "$IPSW_IP8" "$IP8_OS" "$TMP_WORK/dmgs/ip8_os.dmg" "iPhone 8 RootFS ($IP8_OS)"
-hdiutil attach -readonly -noverify -noautoopen -mountpoint "$MNT_IP8" "$TMP_WORK/dmgs/ip8_os.dmg" >/dev/null
+hdiutil attach -readonly -noverify -noautoopen -nobrowse -mountpoint "$MNT_IP8" "$TMP_WORK/dmgs/ip8_os.dmg" >/dev/null
 if [[ -n "$IP8_SYS" ]]; then
   extract_zip_entry "$IPSW_IP8" "$IP8_SYS" "$TMP_WORK/dmgs/ip8_sys.dmg" "iPhone 8 Cryptex SystemOS ($IP8_SYS)"
-  hdiutil attach -readonly -noverify -noautoopen -mountpoint "$MNT_IP8_SYS" "$TMP_WORK/dmgs/ip8_sys.dmg" >/dev/null
+  hdiutil attach -readonly -noverify -noautoopen -nobrowse -mountpoint "$MNT_IP8_SYS" "$TMP_WORK/dmgs/ip8_sys.dmg" >/dev/null
 fi
 if [[ -n "$IP8_APP" ]]; then
   extract_zip_entry "$IPSW_IP8" "$IP8_APP" "$TMP_WORK/dmgs/ip8_app.dmg" "iPhone 8 Cryptex AppOS ($IP8_APP)"
-  hdiutil attach -readonly -noverify -noautoopen -mountpoint "$MNT_IP8_APP" "$TMP_WORK/dmgs/ip8_app.dmg" >/dev/null
+  hdiutil attach -readonly -noverify -noautoopen -nobrowse -mountpoint "$MNT_IP8_APP" "$TMP_WORK/dmgs/ip8_app.dmg" >/dev/null
 fi
 for app in MobilePhone.app FTMInternal-4.app Passbook.app Calculator.app Compass.app; do
   for app_dir in "$MNT_IP8/Applications" "$MNT_IP8/var/staged_system_apps" "$MNT_IP8_APP/Applications"; do
@@ -888,7 +916,7 @@ chown root:wheel "$MNT_R16/System/Library/xpc/launchd.plist" "$MNT_R16/System/Li
 chmod 644 "$MNT_R16/System/Library/xpc/launchd.plist" "$MNT_R16/System/Library/LaunchDaemons/com.openssh.sshd.plist"
 
 echo "=== [7/7] Detaching, Converting to UDZO DMG & Running asr imagescan ==="
-hdiutil detach "$MNT_R16" >/dev/null
+detach_mount_retry "$MNT_R16"
 OUT_DMG="$HYBRID_DIR/098-68805-067.dmg"
 rm -f "$OUT_DMG"
 echo "  [*] Compressing Hybrid RootFS to UDZO DMG (writing to $OUT_DMG)..."
