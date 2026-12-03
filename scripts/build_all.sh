@@ -174,15 +174,68 @@ run_logged "$LINENO" "${CLANG[@]}" -dynamiclib -framework Foundation \
   -o "$BIN_DIR/libn71m_sirifix.dylib"
 run_logged "$LINENO" codesign -f -s - "$BIN_DIR/libn71m_sirifix.dylib"
 
-CURRENT_STEP="15/15 libn71m_notesfix.dylib"
-echo "[15/15] Building libn71m_notesfix.dylib (MobileNotes Coherence CRAssetManager createDirectoryAtURL fallback)..."
+CURRENT_STEP="15/17 libn71m_notesfix.dylib"
+echo "[15/17] Building libn71m_notesfix.dylib (MobileNotes Coherence CRAssetManager createDirectoryAtURL fallback)..."
 run_logged "$LINENO" "${CLANG[@]}" -dynamiclib -framework Foundation \
   -install_name /usr/lib/libn71m_notesfix.dylib \
   "$ROOT_DIR/src/libn71m_notesfix.m" \
   -o "$BIN_DIR/libn71m_notesfix.dylib"
 run_logged "$LINENO" codesign -f -s - "$BIN_DIR/libn71m_notesfix.dylib"
 
-for f in sn2400_charger_daemon libn71m_avgestalt.dylib libn71m_tipsmodel.dylib libn71m_pridefix.dylib libn71m_sirifix.dylib libn71m_notesfix.dylib sleepd_stub ios16_sshd_launcher ssh_rd_init rd_reset_apfs hw_init_probe.bin fast_dns.dylib yigitzra1n_givemeroot bbupdaterpatch_n71 dscpatch_n71; do
+CURRENT_STEP="16/17 libyigitzra1n_sb.dylib"
+echo "[16/17] Building libyigitzra1n_sb.dylib (SpringBoard Dynamic Island, DynamicSplit status bar & AOD LCD tweak)..."
+run_logged "$LINENO" "${CLANG[@]}" -dynamiclib -fobjc-arc -framework Foundation \
+  -Wl,-no_warn_inits \
+  -install_name /usr/lib/libyigitzra1n_sb.dylib \
+  "$ROOT_DIR/src/libyigitzra1n_sb.m" \
+  -o "$BIN_DIR/libyigitzra1n_sb.dylib"
+run_logged "$LINENO" codesign -f -s - "$BIN_DIR/libyigitzra1n_sb.dylib"
+
+CURRENT_STEP="17/17 yigitzra1n.app"
+echo "[17/17] Preparing yigitzra1n.app (on-device settings, wallpapers & updates app)..."
+if python3 "$ROOT_DIR/scripts/build_yigitzra1n_app.py" --root "$ROOT_DIR" --out-app "$BUILD_DIR/yigitzra1n.app" --zip-out "$BUILD_DIR/yigitzra1n-app.zip" >/dev/null 2>&1; then
+  echo "[+] Built yigitzra1n.app from source with Xcode iPhoneOS SDK"
+elif [[ -f "$BUILD_DIR/yigitzra1n.app/yigitzra1n" && -f "$BUILD_DIR/yigitzra1n.app/yigitzra1n-helper" ]]; then
+  echo "[=] Reusing existing prebuilt yigitzra1n.app in $BUILD_DIR/yigitzra1n.app"
+else
+  echo "[*] Full Xcode not found; attempting to fetch prebuilt yigitzra1n-app.zip from GitHub Releases..."
+  python3 - "$BUILD_DIR" <<'PY' || echo "[!] Warning: could not fetch prebuilt yigitzra1n-app.zip (continuing without yigitzra1n.app)"
+import json, pathlib, shutil, tempfile, urllib.request, zipfile, sys
+build_dir = pathlib.Path(sys.argv[1])
+req = urllib.request.Request(
+    "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/releases",
+    headers={"User-Agent": "yigitzra1n-builder"},
+)
+with urllib.request.urlopen(req, timeout=15) as r:
+    rels = json.loads(r.read().decode("utf-8"))
+dl_url = ""
+for rel in rels:
+    for a in rel.get("assets", []):
+        if a.get("name") == "yigitzra1n-app.zip":
+            dl_url = a.get("browser_download_url", "")
+            break
+    if dl_url:
+        break
+if not dl_url:
+    raise SystemExit(1)
+zp = build_dir / "yigitzra1n-app.zip"
+with urllib.request.urlopen(urllib.request.Request(dl_url, headers={"User-Agent": "yigitzra1n-builder"}), timeout=30) as r:
+    zp.write_bytes(r.read())
+with tempfile.TemporaryDirectory() as td:
+    with zipfile.ZipFile(zp, "r") as zf:
+        zf.extractall(td)
+    src = pathlib.Path(td) / "yigitzra1n.app"
+    if not (src / "yigitzra1n").is_file():
+        raise SystemExit(1)
+    dst = build_dir / "yigitzra1n.app"
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+print(f"[+] Fetched prebuilt yigitzra1n.app -> {dst}")
+PY
+fi
+
+for f in sn2400_charger_daemon libn71m_avgestalt.dylib libn71m_tipsmodel.dylib libn71m_pridefix.dylib libn71m_sirifix.dylib libn71m_notesfix.dylib libyigitzra1n_sb.dylib sleepd_stub ios16_sshd_launcher ssh_rd_init rd_reset_apfs hw_init_probe.bin fast_dns.dylib yigitzra1n_givemeroot bbupdaterpatch_n71 dscpatch_n71; do
   ln -sf "bin/$f" "$BUILD_DIR/$f"
 done
 

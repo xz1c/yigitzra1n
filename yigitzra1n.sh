@@ -122,19 +122,20 @@ ORIG_ARGS=("$@")
 
 usage() {
   cat <<'EOF'
-yigitzra1n v2.2 — iOS 16.7.16 (20H392) for iPhone 6s (Real SEP + AppleD2255PMU + Mav13 Baseband + Official Apple Activation)
+yigitzra1n v2.3 — iOS 16.7.16 (20H392) for iPhone 6s (Real SEP + AppleD2255PMU + Mav13 Baseband + Official Apple Activation + yigitzra1n.app)
 
 Prerequisite: Your iPhone 6s must be running iOS 15.8.8 (19H422) before installation.
 
 Commands:
   doctor        Check macOS tools, Brew packages, Python venv, host tools, IPSWs & connected device.
   prepare       Download (or reuse from ipsw/, symlinks supported) the 3 stock Apple IPSWs
-                and build all patched images (kernel + AppleD2255PMU + Mav13 baseband, DeviceTree, RamDisks, Hybrid RootFS + fairplayd.H2).
+                and build all patched images (kernel + AppleD2255PMU + Mav13 baseband, DeviceTree, RamDisks, Hybrid RootFS + fairplayd.H2 + yigitzra1n.app + Health.app).
   install       Interactive guided restore & PTE boot-block setup (prompts for DFU mode; flashes Mav13 baseband + FDR + SEP).
   boot          Two-stage tethered boot into iOS 16.7.16 (boots cleanly with logo by default;
                 mounts livefs R/W by default; pass --verbose for kernel text or --sealed-ssv for read-only SSV).
   patch-pmu     Upgrade an existing v2.0/v2.1 iOS 16 device over USB SSH with AppleD2255PMU
                 (~3x faster boot & clean shutdown; pass --restore to revert or --rebuild to force rebuild).
+  install-app   Install/update yigitzra1n.app, SpringBoard companion tweak, gmr v7 & thermal fix on an existing iOS 16 device over USB SSH.
   sideload      Native IPA sideloader over USB SSH (`sideload <app.ipa> | --list | --uninstall <id>`).
   panic-check   Pull all panic-full*.ips logs from the connected iOS 16 device to your Mac.
   panic-send    Pull, zip, and send device panic-full logs to the developer after confirmation.
@@ -1280,6 +1281,14 @@ cmd_install() {
 
 cmd_boot() {
   TELEMETRY_STEP="BOOT"
+  echo "[*] Preparing yigitzra1n tethered boot..."
+  if [[ "$ROOT_DIR" == "$HOME/Desktop"* || "$ROOT_DIR" == "$HOME/Documents"* ]]; then
+    local dl_cnt=""
+    dl_cnt="$(python3 -c 'import os,sys; f=0x40000000; print(sum(1 for dp,_,fn in os.walk(sys.argv[1]) for x in fn if (os.lstat(os.path.join(dp,x)).st_flags & f)))' "$BUILD_DIR" 2>/dev/null || echo 0)"
+    if [[ "${dl_cnt:-0}" -gt 0 ]]; then
+      echo "[!] Note: $dl_cnt build file(s) are offloaded in iCloud Drive — macOS may pause while downloading them. Moving yigitzra1n to ~/yigitzra1n avoids this delay."
+    fi
+  fi
   check_macos_host
   check_cli_tools
   ensure_python_venv
@@ -1970,12 +1979,25 @@ cmd_patch_pmu() {
   telemetry_send "install_success" "patch-pmu" "PATCH_PMU_DONE" "yigitzra1n.sh" "$LINENO" 0 "pmu_patched" ""
 }
 
+cmd_install_app() {
+  TELEMETRY_STEP="INSTALL_APP"
+  check_macos_host
+  check_cli_tools
+  local p_port=0
+  if [[ "$PORT_EXPLICIT" -eq 1 ]]; then p_port="$DEVICE_PORT"; fi
+  python3 "$ROOT_DIR/scripts/install_yigitzra1n_app.py" \
+    --root-dir "$ROOT_DIR" \
+    --host "$DEVICE_HOST" \
+    --port "$p_port"
+}
+
 case "$CMD" in
   doctor)       cmd_doctor ;;
   prepare)      cmd_prepare ;;
   install)      cmd_install ;;
   boot)         cmd_boot ;;
   patch-pmu|patch_pmu) cmd_patch_pmu ;;
+  install-app|install_app) cmd_install_app ;;
   sideload)     cmd_sideload ;;
   panic-check)  cmd_panic_check ;;
   panic-send)   cmd_panic_send ;;

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import hashlib
 import re
 import shutil
@@ -13,6 +14,7 @@ import pyimg4
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import usb_ssh
+from patch_thermal_plist import patch_thermal_bytes
 
 WIFI_ORIG_CBZ = (0x1DB1C94, bytes.fromhex("800000b4"))
 WIFI_ORIG_LDR = (0x1DB1D98, bytes.fromhex("680240f9084140f9"))
@@ -217,13 +219,59 @@ def restore_preboot(host: str, pw: str, opts: list[str], backup_root: Path) -> N
         raise RuntimeError(f"Mac backup restore verification failed: {r2.stderr.strip()}")
     print(f"[+] Restored original Preboot kernelcache & devicetree from Mac backup ({mac_bak}).")
 
+def apply_thermal_relief_ssh(host: str, pw: str, opts: list[str]) -> bool:
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true; mkdir -p /usr/local/share/backups", timeout=20)
+    patched_any = False
+    for board in ("N71mAP", "N71AP"):
+        p = f"/System/Library/ThermalMonitor/{board}-Info.plist"
+        bak = f"/usr/local/share/backups/{board}-Info.plist.orig"
+        r_chk = ssh_run(host, pw, opts, f'[ -f "{p}" ]', timeout=15)
+        if r_chk.returncode != 0:
+            continue
+        ssh_run(host, pw, opts, f'[ -f "{bak}" ] || cp -p "{p}" "{bak}"', timeout=15)
+        r_b64 = ssh_run(host, pw, opts, f'base64 < "{bak}" | tr -d "\\n"', timeout=20)
+        if r_b64.returncode != 0 or not r_b64.stdout.strip():
+            continue
+        patched = patch_thermal_bytes(base64.b64decode(r_b64.stdout.strip()))
+        with tempfile.TemporaryDirectory(prefix="yg_tm_") as td:
+            loc = Path(td) / f"{board}-Info.plist"
+            loc.write_bytes(patched)
+            scp_put(host, pw, opts, loc, f"{p}.new")
+        r_mv = ssh_run(host, pw, opts, f'chmod 644 "{p}.new" && chown 0:0 "{p}.new" && mv -f "{p}.new" "{p}"', timeout=20)
+        if r_mv.returncode == 0:
+            patched_any = True
+    if patched_any:
+        ssh_run(host, pw, opts, "killall -9 thermalmonitord 2>/dev/null || true", timeout=15)
+    return patched_any
+
+def restore_thermal_ssh(host: str, pw: str, opts: list[str]) -> bool:
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true", timeout=20)
+    restored = False
+    for board in ("N71mAP", "N71AP"):
+        p = f"/System/Library/ThermalMonitor/{board}-Info.plist"
+        bak = f"/usr/local/share/backups/{board}-Info.plist.orig"
+        r = ssh_run(
+            host,
+            pw,
+            opts,
+            f'if [ -f "{bak}" ]; then cp -p "{bak}" "{p}.rest" && chmod 644 "{p}.rest" && chown 0:0 "{p}.rest" && mv -f "{p}.rest" "{p}" && echo RESTORED; fi',
+            timeout=20,
+        )
+        if "RESTORED" in r.stdout:
+            restored = True
+    if restored:
+        ssh_run(host, pw, opts, "killall -9 thermalmonitord 2>/dev/null || true", timeout=15)
+    return restored
+
 def apply_pmu_patch(args: argparse.Namespace) -> None:
     backup_root = Path(args.root_dir) / "build/backups"
     if args.restore:
         print("[1/2] Connecting to booted iOS 16 device over USB SSH...")
-        with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port) as (host, port, pw, opts):
-            print("[2/2] Restoring original Preboot kernelcache & DeviceTree...")
+        with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=25) as (host, port, pw, opts):
+            print("[2/2] Restoring original Preboot kernelcache, DeviceTree & ThermalMonitor plists...")
             restore_preboot(host, pw, opts, backup_root)
+            if restore_thermal_ssh(host, pw, opts):
+                print("  [+] Restored original ThermalMonitor plists.")
         return
 
     kc_im4p_path = Path(args.kc_im4p)
@@ -237,7 +285,7 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
     print(f"  [+] Kernelcache OK ({len(kc_im4p_bytes)} B, dec_sha256={kc_dec_sha[:16]})")
 
     print("[2/5] Connecting to booted iOS 16 device over USB SSH...")
-    with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port) as (host, port, pw, opts):
+    with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=25) as (host, port, pw, opts):
 
         uuid, board = detect_device_info(host, pw, opts)
         dt_im4p_path = dt_map[board]
@@ -294,6 +342,8 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
 
             if new_kc_sha == orig_kc_sha and new_dt_sha == orig_dt_sha:
                 print("  [+] Device already has the exact v2.2 AppleD2255PMU kernelcache and DeviceTree.")
+                if apply_thermal_relief_ssh(host, pw, opts):
+                    print("  [+] Applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/).")
                 dev_date = sync_device_clock(host, pw, opts)
                 print(f"  [+] Synced device clock & timed cache ({dev_date}).")
                 return
@@ -344,6 +394,8 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
             if f"FINAL_KC={new_kc_sha}" not in r_inst.stdout or f"FINAL_DT={new_dt_sha}" not in r_inst.stdout:
                 raise RuntimeError(f"Final SHA verification mismatch:\n{r_inst.stdout}")
 
+            if apply_thermal_relief_ssh(host, pw, opts):
+                print("  [+] Applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/)")
             dev_date = sync_device_clock(host, pw, opts)
             print(f"  [+] Installed & verified kernelcache ({new_kc_sha[:16]}) and DeviceTree ({new_dt_sha[:16]})")
             print(f"  [+] Reset timed RTC cache & synced clock ({dev_date})")
@@ -351,6 +403,8 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
             print("")
             print("[+] PMU patch complete! Power off your iPhone 6s, enter DFU mode, and run:")
             print("      yigitzra1n boot")
+            print("    To also install yigitzra1n.app (Dynamic Island, AOD, Wallpapers, Tweaks), run:")
+            print("      yigitzra1n install-app")
 
 def main() -> None:
     ap = argparse.ArgumentParser()

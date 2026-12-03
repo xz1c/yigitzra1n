@@ -32,9 +32,10 @@ extern char **environ;
 #define GMR_MAX_STR   65536
 #define GMR_MAX_FDS   64
 #define GMR_SCAN_FDS  512
+#define GMR_DUP_BASE  64
 #define GMR_DEFAULT_PATH "/var/jb/usr/local/sbin:/var/jb/usr/local/bin:/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/sbin:/var/jb/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-static const char GMR_DAEMON_MARKER[] __attribute__((used)) = "yigitzra1n_gmr_daemon_v4";
+static const char GMR_DAEMON_MARKER[] __attribute__((used)) = "yigitzra1n_gmr_daemon_v7";
 
 static void mkdir_p(const char *path, mode_t mode) {
     char tmp[PATH_MAX];
@@ -234,7 +235,8 @@ static void gmr_handle_client(int cfd) {
     char peer_path[PATH_MAX * 2];
     memset(peer_path, 0, sizeof(peer_path));
     if (proc_pidpath(peer_pid, peer_path, (uint32_t)sizeof(peer_path)) <= 0 ||
-        strcmp(peer_path, "/Applications/Sileo.app/giveMeRoot") != 0) {
+        (strcmp(peer_path, "/Applications/Sileo.app/giveMeRoot") != 0 &&
+         strcmp(peer_path, "/Applications/yigitzra1n.app/yigitzra1n-helper") != 0)) {
         close(cfd);
         return;
     }
@@ -321,7 +323,7 @@ static void gmr_handle_client(int cfd) {
     if (cmd_pid == 0) {
         int tmp_fds[GMR_MAX_FDS];
         for (uint32_t i = 0; i < fd_count; i++) {
-            tmp_fds[i] = fcntl(recv_fds[i], F_DUPFD_CLOEXEC, GMR_SCAN_FDS);
+            tmp_fds[i] = fcntl(recv_fds[i], F_DUPFD_CLOEXEC, GMR_DUP_BASE);
             if (tmp_fds[i] < 0) tmp_fds[i] = recv_fds[i];
             else close(recv_fds[i]);
         }
@@ -495,9 +497,30 @@ int main(int argc, char **argv) {
 
     (void)ensure_gmr_daemon_started(0);
 
+    if (access("/var/mobile/Library/Preferences/com.yigitzra1n.saved_tweaks.json", R_OK) == 0 &&
+        access("/Applications/yigitzra1n.app/yigitzra1n-helper", X_OK) == 0) {
+        pid_t rp = fork();
+        if (rp == 0) {
+            setsid();
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) {
+                dup2(dn, STDIN_FILENO);
+                dup2(dn, STDOUT_FILENO);
+                dup2(dn, STDERR_FILENO);
+                if (dn > STDERR_FILENO) close(dn);
+            }
+            char *ra_args[] = { "/Applications/yigitzra1n.app/yigitzra1n-helper", "boot-reapply", NULL };
+            run_cmd("/Applications/yigitzra1n.app/yigitzra1n-helper", ra_args);
+            sleep(4);
+            run_cmd("/Applications/yigitzra1n.app/yigitzra1n-helper", ra_args);
+            _exit(0);
+        }
+    }
+
     {
         struct stat st_mob, st_sb;
         if (stat("/private/var/mobile", &st_mob) == 0 && S_ISDIR(st_mob.st_mode) &&
+            access("/usr/local/share/yigitzra1n/.statusbar_disabled", F_OK) != 0 &&
             access("/usr/local/share/yigitzra1n/statusBarOverrides", R_OK) == 0 &&
             (stat("/private/var/mobile/Library/SpringBoard/statusBarOverrides", &st_sb) != 0 ||
              st_sb.st_size != 3944)) {
@@ -550,6 +573,9 @@ int main(int argc, char **argv) {
          access("/var/jb/usr/libexec/firmware", X_OK) == 0) ||
         (access("/Applications/Sileo.app/Sileo", X_OK) == 0 &&
          access("/private/var/jb/.yigitzra1n_sileo_ready", F_OK) != 0 &&
+         access("/var/jb/usr/bin/uicache", X_OK) == 0) ||
+        (access("/Applications/yigitzra1n.app/yigitzra1n", X_OK) == 0 &&
+         access("/private/var/jb/.yigitzra1n_app_ready", F_OK) != 0 &&
          access("/var/jb/usr/bin/uicache", X_OK) == 0)) {
         pid_t bg_pid = fork();
         if (bg_pid == 0) {
@@ -568,6 +594,19 @@ int main(int argc, char **argv) {
                 for (int attempt = 0; attempt < 3; attempt++) {
                     if (run_cmd("/var/jb/usr/bin/uicache", uc_args) == 0) {
                         touch_marker("/private/var/jb/.yigitzra1n_sileo_ready");
+                        break;
+                    }
+                    sleep(4);
+                }
+            }
+            if (access("/Applications/yigitzra1n.app/yigitzra1n", X_OK) == 0 &&
+                access("/private/var/jb/.yigitzra1n_app_ready", F_OK) != 0 &&
+                access("/var/jb/usr/bin/uicache", X_OK) == 0) {
+                sleep(2);
+                char *ya_args[] = { "/var/jb/usr/bin/uicache", "-p", "/Applications/yigitzra1n.app", NULL };
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    if (run_cmd("/var/jb/usr/bin/uicache", ya_args) == 0) {
+                        touch_marker("/private/var/jb/.yigitzra1n_app_ready");
                         break;
                     }
                     sleep(4);

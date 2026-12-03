@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from inject_dylib import inject_dylib
+from patch_thermal_plist import patch_thermal_bytes
+from usb_ssh import open_usb_ssh
+
+def derive_mac_client_id() -> str:
+    try:
+        out = subprocess.check_output(
+            ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+        )
+    except Exception:
+        return ""
+    m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(
+        r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out
+    )
+    if not m:
+        return ""
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        m.group(1).strip().encode("utf-8"),
+        b"yigitzra1n:one-way-anon-client:v1",
+        200_000,
+    ).hex()[:16]
+
+def ensure_local_artifacts(root: Path) -> tuple[Path, Path, Path]:
+    app_dir = root / "build/yigitzra1n.app"
+    sb_dylib = root / "build/bin/libyigitzra1n_sb.dylib"
+    launcher = root / "build/bin/ios16_sshd_launcher"
+
+    if not (app_dir / "yigitzra1n").is_file() or not sb_dylib.is_file() or not launcher.is_file():
+        print("[*] Building yigitzra1n.app, libyigitzra1n_sb.dylib & ios16_sshd_launcher...")
+        r = subprocess.run(
+            [sys.executable, str(root / "scripts/build_yigitzra1n_app.py"), "--root", str(root)],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            if not (app_dir / "yigitzra1n").is_file():
+                print("[*] Full Xcode not found; fetching prebuilt yigitzra1n-app.zip from GitHub Releases...")
+                req = urllib.request.Request(
+                    "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/releases",
+                    headers={"User-Agent": "yigitzra1n-installer"},
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    rels = json.loads(resp.read().decode("utf-8"))
+                dl_url = ""
+                for rel in rels:
+                    for a in rel.get("assets", []):
+                        if a.get("name") == "yigitzra1n-app.zip":
+                            dl_url = a.get("browser_download_url", "")
+                            break
+                    if dl_url:
+                        break
+                if not dl_url:
+                    raise RuntimeError("Could not build yigitzra1n.app and no prebuilt release asset was found.")
+                with tempfile.TemporaryDirectory() as td:
+                    zp = Path(td) / "yigitzra1n-app.zip"
+                    with urllib.request.urlopen(
+                        urllib.request.Request(dl_url, headers={"User-Agent": "yigitzra1n-installer"}),
+                        timeout=30,
+                    ) as resp:
+                        zp.write_bytes(resp.read())
+                    with zipfile.ZipFile(zp, "r") as zf:
+                        zf.extractall(td)
+                    src = Path(td) / "yigitzra1n.app"
+                    if not (src / "yigitzra1n").is_file():
+                        raise RuntimeError("Downloaded yigitzra1n-app.zip is invalid.")
+                    if app_dir.exists():
+                        shutil.rmtree(app_dir)
+                    shutil.copytree(src, app_dir)
+            if not sb_dylib.is_file() or not launcher.is_file():
+                subprocess.run(["bash", str(root / "scripts/build_all.sh")], check=True)
+
+    return app_dir, sb_dylib, launcher
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root-dir", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--skip-thermal", action="store_true")
+    args = ap.parse_args()
+
+    root = Path(args.root_dir).resolve()
+    app_dir, sb_dylib, launcher = ensure_local_artifacts(root)
+    mac_cid = derive_mac_client_id()
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        tf.add(app_dir, arcname="yigitzra1n.app")
+    app_tar = buf.getvalue()
+    dylib_bytes = sb_dylib.read_bytes()
+    launcher_bytes = launcher.read_bytes()
+
+    print("[*] Connecting to iOS 16 device over USB SSH...")
+    with open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=25) as (host, port, _pw, opts):
+        def sh(cmd: str, stdin_data: bytes | None = None) -> tuple[int, str, str]:
+            r = subprocess.run(["ssh", *opts, f"root@{host}", cmd], input=stdin_data, capture_output=True)
+            return r.returncode, r.stdout.decode("utf-8", errors="replace"), r.stderr.decode("utf-8", errors="replace")
+
+        sh("mount -uw / 2>/dev/null || true; mkdir -p /usr/lib /usr/local/libexec /usr/local/share/yigitzra1n /usr/local/share/backups")
+
+        print("[1/5] Installing ios16_sshd_launcher (gmr daemon v7)...")
+        sh("cat > /usr/local/libexec/ios16_sshd_launcher.new", stdin_data=launcher_bytes)
+        sh(
+            "chmod 755 /usr/local/libexec/ios16_sshd_launcher.new && "
+            "chown 0:0 /usr/local/libexec/ios16_sshd_launcher.new && "
+            "mv /usr/local/libexec/ios16_sshd_launcher.new /usr/local/libexec/ios16_sshd_launcher && "
+            "/usr/local/libexec/ios16_sshd_launcher --gmr-daemon"
+        )
+
+        print("[2/5] Installing libyigitzra1n_sb.dylib & weak-injecting SpringBoard...")
+        sh("cat > /usr/lib/libyigitzra1n_sb.dylib.new", stdin_data=dylib_bytes)
+        sh(
+            "chmod 755 /usr/lib/libyigitzra1n_sb.dylib.new && "
+            "chown 0:0 /usr/lib/libyigitzra1n_sb.dylib.new && "
+            "mv /usr/lib/libyigitzra1n_sb.dylib.new /usr/lib/libyigitzra1n_sb.dylib"
+        )
+
+        rc_chk, chk_out, _ = sh(
+            "grep -ao 'libyigitzra1n_sb.dylib' /System/Library/CoreServices/SpringBoard.app/SpringBoard 2>/dev/null | head -n 1"
+        )
+        if "libyigitzra1n_sb.dylib" not in chk_out:
+            sh("[ -f /usr/local/share/backups/SpringBoard.orig ] || cp -p /System/Library/CoreServices/SpringBoard.app/SpringBoard /usr/local/share/backups/SpringBoard.orig")
+            _, sb_b64, _ = sh("base64 < /System/Library/CoreServices/SpringBoard.app/SpringBoard | tr -d '\\n'")
+            sb_raw = base64.b64decode(sb_b64.strip())
+            with tempfile.TemporaryDirectory() as td:
+                sb_in = Path(td) / "SpringBoard"
+                sb_out = Path(td) / "SpringBoard.patched"
+                sb_ent = Path(td) / "sb.ent.plist"
+                sb_in.write_bytes(sb_raw)
+                ent_r = subprocess.run(
+                    ["codesign", "-d", "--entitlements", "-", "--xml", str(sb_in)],
+                    capture_output=True,
+                )
+                inject_dylib(str(sb_in), "/usr/lib/libyigitzra1n_sb.dylib", str(sb_out), weak=True)
+                cs_cmd = ["codesign", "-f", "-s", "-", "-i", "com.apple.springboard"]
+                if ent_r.stdout.strip():
+                    sb_ent.write_bytes(ent_r.stdout)
+                    cs_cmd += ["--entitlements", str(sb_ent)]
+                cs_cmd.append(str(sb_out))
+                subprocess.run(cs_cmd, check=True)
+                patched_sb = sb_out.read_bytes()
+            sh("cat > /System/Library/CoreServices/SpringBoard.app/SpringBoard.new", stdin_data=patched_sb)
+            sh(
+                "chmod 755 /System/Library/CoreServices/SpringBoard.app/SpringBoard.new && "
+                "chown 0:0 /System/Library/CoreServices/SpringBoard.app/SpringBoard.new && "
+                "mv /System/Library/CoreServices/SpringBoard.app/SpringBoard.new /System/Library/CoreServices/SpringBoard.app/SpringBoard"
+            )
+            print("  [+] Weak-injected SpringBoard (backup at /usr/local/share/backups/SpringBoard.orig)")
+        else:
+            print("  [=] SpringBoard already references /usr/lib/libyigitzra1n_sb.dylib")
+
+        print("[3/5] Installing /Applications/yigitzra1n.app & refreshing icon cache...")
+        sh(
+            "rm -rf /Applications/yigitzra1n.app.new && mkdir -p /Applications/yigitzra1n.app.new && "
+            "tar -xzf - -C /Applications/yigitzra1n.app.new && "
+            "rm -rf /Applications/yigitzra1n.app && "
+            "mv /Applications/yigitzra1n.app.new/yigitzra1n.app /Applications/yigitzra1n.app && "
+            "rm -rf /Applications/yigitzra1n.app.new && "
+            "chown -R 0:0 /Applications/yigitzra1n.app && "
+            "chmod 755 /Applications/yigitzra1n.app /Applications/yigitzra1n.app/yigitzra1n /Applications/yigitzra1n.app/yigitzra1n-helper && "
+            "/var/jb/usr/bin/uicache -p /Applications/yigitzra1n.app >/dev/null 2>&1 || true",
+            stdin_data=app_tar,
+        )
+
+        print("[4/5] Syncing Mac anonymous message ID & ThermalMonitor profile...")
+        if mac_cid:
+            sh(
+                f"printf '%s\\n' '{mac_cid}' > /usr/local/share/yigitzra1n/client_id && "
+                "chmod 644 /usr/local/share/yigitzra1n/client_id && "
+                "chown 0:0 /usr/local/share/yigitzra1n/client_id && "
+                "rm -f /var/mobile/Library/Preferences/.yigitzra1n_client_id"
+            )
+            print(f"  [+] Synced anonymous ID: {mac_cid}")
+
+        if not args.skip_thermal:
+            for board in ("N71mAP", "N71AP"):
+                p = f"/System/Library/ThermalMonitor/{board}-Info.plist"
+                bak = f"/usr/local/share/backups/{board}-Info.plist.orig"
+                rc_ex, _, _ = sh(f'[ -f "{p}" ]')
+                if rc_ex != 0:
+                    continue
+                sh(f'[ -f "{bak}" ] || cp -p "{p}" "{bak}"')
+                _, b64, _ = sh(f'base64 < "{bak}" | tr -d "\\n"')
+                if not b64.strip():
+                    continue
+                patched = patch_thermal_bytes(base64.b64decode(b64.strip()))
+                sh(f'cat > "{p}.new"', stdin_data=patched)
+                sh(f'chmod 644 "{p}.new" && chown 0:0 "{p}.new" && mv "{p}.new" "{p}"')
+            sh("killall -9 thermalmonitord 2>/dev/null || true")
+            print("  [+] Applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/)")
+
+        print("[5/5] Reloading SpringBoard & verifying helper status...")
+        sh("nohup /var/jb/usr/bin/sbreload >/dev/null 2>&1 &")
+        time.sleep(5)
+        _, st_out, _ = sh("/Applications/yigitzra1n.app/yigitzra1n-helper status")
+        st = json.loads(st_out)
+        print(
+            f"[+] yigitzra1n.app ready! root={st.get('root_ok')} client_id={st.get('device_client_id')} "
+            f"thermal_off={st.get('tweaks', {}).get('disable_thermal_throttling')}"
+        )
+
+if __name__ == "__main__":
+    main()

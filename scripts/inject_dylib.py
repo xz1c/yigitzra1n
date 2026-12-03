@@ -3,7 +3,10 @@ import struct
 import sys
 from pathlib import Path
 
-def inject_dylib(in_path: str, dylib_path: str, out_path: str) -> None:
+LC_LOAD_DYLIB = 0xC
+LC_LOAD_WEAK_DYLIB = 0x80000018
+
+def inject_dylib(in_path: str, dylib_path: str, out_path: str, weak: bool = False) -> None:
     data = bytearray(Path(in_path).read_bytes())
     magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved = struct.unpack_from(
         "<IIIIIIII", data, 0
@@ -36,16 +39,23 @@ def inject_dylib(in_path: str, dylib_path: str, out_path: str) -> None:
     if avail < cmdsize:
         raise SystemExit(f"Error: insufficient header padding ({avail} < {cmdsize})")
 
-    lc = struct.pack("<IIIIII", 0xC, cmdsize, 24, 2, 0x10000, 0x10000) + raw_path
+    lc_cmd = LC_LOAD_WEAK_DYLIB if weak else LC_LOAD_DYLIB
+    lc = struct.pack("<IIIIII", lc_cmd, cmdsize, 24, 2, 0x10000, 0x10000) + raw_path
     lc += b"\x00" * (cmdsize - len(lc))
     data[end_cmds : end_cmds + cmdsize] = lc
     struct.pack_into("<II", data, 16, ncmds + 1, sizeofcmds + cmdsize)
 
     Path(out_path).write_bytes(data)
-    print(f"[+] Injected {dylib_path} -> {out_path} (ncmds {ncmds} -> {ncmds + 1})")
+    mode = "WEAK" if weak else "LOAD"
+    print(f"[+] Injected ({mode}) {dylib_path} -> {out_path} (ncmds {ncmds} -> {ncmds + 1})")
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        print(f"Usage: {sys.argv[0]} <input_macho> <dylib_install_name> <output_macho>")
+    argv = sys.argv[1:]
+    weak = False
+    if argv and argv[0] == "--weak":
+        weak = True
+        argv = argv[1:]
+    if len(argv) != 3:
+        print(f"Usage: {sys.argv[0]} [--weak] <input_macho> <dylib_install_name> <output_macho>")
         raise SystemExit(2)
-    inject_dylib(sys.argv[1], sys.argv[2], sys.argv[3])
+    inject_dylib(argv[0], argv[1], argv[2], weak=weak)

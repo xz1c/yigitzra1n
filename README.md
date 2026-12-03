@@ -1,20 +1,21 @@
-# yigitzra1n v2.2
+# yigitzra1n v2.3
 
-**iOS 16.7.16 for iPhone 6s — Real SEP, AppleD2255PMU, Baseband, and Official Apple Activation**
+**iOS 16.7.16 for iPhone 6s — Real SEP, AppleD2255PMU, Baseband, Official Apple Activation & On-Device `yigitzra1n.app`**
 
 > [English](#what-works) · [Türkçe](#türkçe)
 
-yigitzra1n v2.2 is an open-source tool that installs and tethered-boots iOS 16.7.16 on the 4.7-inch iPhone 6s, which Apple officially dropped after iOS 15.
+yigitzra1n v2.3 is an open-source tool that installs and tethered-boots iOS 16.7.16 on the 4.7-inch iPhone 6s, which Apple officially dropped after iOS 15.
 
-It has come a long way since the SEP-less activation bypass days of v1.xx. In v2, you get real SEP, real `AppleD2255PMU`, real baseband, and official Apple activation. All patches are baked straight into the RootFS and kernelcache during image preparation, so you don't need to run any post-install patch scripts. You just set it up like a regular iPhone.
+It has come a long way since the SEP-less activation bypass days of v1.xx. In v2, you get real SEP, real `AppleD2255PMU`, real baseband, official Apple activation, and the native on-device `yigitzra1n.app` for Dynamic Island, Always On Display, `.tendies` wallpapers, system tweaks, updates, and direct messaging. All patches are baked straight into the RootFS and kernelcache during image preparation, so you just set it up like a regular iPhone.
 
 ## What works
 
 - **Real Secure Enclave (SEP):** Passcode, Keychain, App Store, iCloud, and official Apple services run on real SEP.
-- **Real PMU & Hardware RTC (`AppleD2255PMU`):** ~3x faster boot, clean shutdown without `Halt/Restart Timed Out` panics, and accurate hardware clock from boot.
+- **Real PMU & Hardware RTC (`AppleD2255PMU`):** ~3x faster boot, clean shutdown without `Halt/Restart Timed Out` panics, accurate hardware clock from boot, and ThermalMonitor throttling relief.
+- **Native `yigitzra1n.app`:** On-device Dynamic Island (with compact island, rounded corners, home safe-area & DynamicSplit status bar), Always On Display (with LCD Flipbook fix), persistent `.tendies` wallpaper collections, Thermal throttling toggle, self-updates, and Mac-synced anonymous messaging.
 - **Baseband:** You can insert a SIM card and get cellular signal. Mobile data works fine; calls and SMS have known issues.
-- **Hardware:** Wi-Fi, Bluetooth, camera, display, touch, speaker, mic, Taptic Engine, battery percentage/charging, and location services all work.
-- **Pre-installed offline:** Sileo, OpenSSH, and all system patches are embedded during setup.
+- **Hardware & Apps:** Wi-Fi, Bluetooth, camera, display, touch, speaker, mic, Taptic Engine, battery percentage/charging, location services, and `Health.app` all work.
+- **Pre-installed offline:** `yigitzra1n.app`, Sileo, OpenSSH, and all system patches are embedded during setup.
 
 ## What doesn't work & known issues
 
@@ -90,20 +91,23 @@ Whenever the phone powers off completely, put it into DFU mode and run:
 - Show verbose kernel boot text: `./yigitzra1n.sh boot --verbose`
 - Boot with a read-only sealed SSV snapshot: `./yigitzra1n.sh boot --sealed-ssv`
 
-### Upgrading an existing v2.0 / v2.1 device (`patch-pmu`)
+### Upgrading an existing v2.0–v2.2 device (`patch-pmu` & `install-app`)
 
-If you already installed yigitzra1n v2.0 or v2.1, you don't need to wipe or reinstall to get `AppleD2255PMU` (~3x faster boot & clean shutdown). Update the tool, plug in your booted iOS 16 iPhone 6s over USB, and run:
+If you already installed yigitzra1n v2.0–v2.2, you don't need to wipe or reinstall to get `AppleD2255PMU`, ThermalMonitor throttling relief, and `yigitzra1n.app`. Update the tool, plug in your booted iOS 16 iPhone 6s over USB, and run:
 
 ```bash
 ./yigitzra1n.sh update
 ./yigitzra1n.sh patch-pmu
+./yigitzra1n.sh install-app
 ```
 
-This builds the v2.2 kernelcache and DeviceTree, backs up your existing Preboot images, preserves your device `IM4M` tickets, installs over USB SSH, and resets the RTC/clock cache. Pass `--restore` to revert to the backup or `--rebuild` to force a fresh rebuild.
+- `patch-pmu` builds the `AppleD2255PMU` kernelcache and DeviceTree, backs up your existing Preboot images, preserves your device `IM4M` tickets, applies ThermalMonitor throttling relief (with `.orig` backups), installs over USB SSH, and resets the RTC/clock cache. Pass `--restore` to revert or `--rebuild` to force a fresh rebuild.
+- `install-app` installs or updates `yigitzra1n.app`, `libyigitzra1n_sb.dylib` (weak-injected into SpringBoard with backup), `ios16_sshd_launcher` v7 (boot tweak persistence), Mac-synced anonymous message ID, and ThermalMonitor relief.
 
 ## Other Commands
 
-- `./yigitzra1n.sh patch-pmu` — Apply the v2.2 `AppleD2255PMU` upgrade to an existing v2.0/v2.1 device over USB SSH (`--restore`, `--rebuild`).
+- `./yigitzra1n.sh patch-pmu` — Apply the `AppleD2255PMU` + ThermalMonitor upgrade to an existing v2.0–v2.2 device over USB SSH (`--restore`, `--rebuild`).
+- `./yigitzra1n.sh install-app` — Install or update `yigitzra1n.app` and the SpringBoard companion tweak over USB SSH.
 - `./yigitzra1n.sh export-block` — Back up your device-specific boot block *(recommended)*.
 - `./yigitzra1n.sh import-block <file.bin>` — Restore a backed-up boot block.
 - `./yigitzra1n.sh sideload <app.ipa>` — Sideload `.ipa` files directly over USB (`--list`, `--uninstall <id>`).
@@ -147,19 +151,20 @@ This project didn't happen in isolation — huge thanks to the researchers, deve
 <a id="türkçe"></a>
 # Türkçe
 
-**iPhone 6s için iOS 16.7.16 — Gerçek SEP, AppleD2255PMU, Baseband ve Apple Aktivasyonu**
+**iPhone 6s için iOS 16.7.16 — Gerçek SEP, AppleD2255PMU, Baseband, Apple Aktivasyonu ve Cihaz İçi `yigitzra1n.app`**
 
-yigitzra1n v2.2, resmi olarak iOS 15'te kalan 4.7 inç iPhone 6s cihazınıza iOS 16.7.16 kurup tethered şekilde açmanızı sağlayan açık kaynaklı bir araçtır.
+yigitzra1n v2.3, resmi olarak iOS 15'te kalan 4.7 inç iPhone 6s cihazınıza iOS 16.7.16 kurup tethered şekilde açmanızı sağlayan açık kaynaklı bir araçtır.
 
-v1.xx sürümlerindeki SEP'siz activation bypass döneminden bu yana çok yol katetti. Artık v2'de gerçek SEP, gerçek `AppleD2255PMU`, gerçek baseband ve resmi Apple aktivasyonu çalışıyor. Tüm yamalar daha imaj hazırlanırken RootFS ve çekirdeğe baştan gömülü şekilde geliyor; kurulumdan sonra ayrıca yama veya aktivasyon yapmanız gerekmiyor. Telefonu sıradan bir iPhone gibi kuruyorsunuz.
+v1.xx sürümlerindeki SEP'siz activation bypass döneminden bu yana çok yol katetti. Artık v2'de gerçek SEP, gerçek `AppleD2255PMU`, gerçek baseband, resmi Apple aktivasyonu ve Dinamik Ada, Hep Açık Ekran (AOD), `.tendies` duvar kağıtları, sistem ayarları ile güncellemeler için yerel `yigitzra1n.app` uygulaması geliyor. Tüm yamalar daha imaj hazırlanırken RootFS ve çekirdeğe baştan gömülü şekilde geliyor; telefonu sıradan bir iPhone gibi kuruyorsunuz.
 
 ## Ne çalışıyor?
 
 - **Gerçek Secure Enclave (SEP):** Parola, Keychain, App Store, iCloud ve resmi Apple servisleri gerçek SEP ile çalışıyor.
-- **Gerçek PMU ve Donanımsal RTC (`AppleD2255PMU`):** ~3 kat daha hızlı açılış, `Halt/Restart Timed Out` paniği olmadan temiz kapanma ve açılıştan itibaren doğru donanım saati.
+- **Gerçek PMU ve Donanımsal RTC (`AppleD2255PMU`):** ~3 kat daha hızlı açılış, `Halt/Restart Timed Out` paniği olmadan temiz kapanma, açılıştan itibaren doğru donanım saati ve termal kısma düzeltmesi.
+- **Yerel `yigitzra1n.app`:** Cihaz içi Dinamik Ada (kompakt ada, oval köşeler, ana ekran üst boşluğu ve DynamicSplit durum çubuğu), Hep Açık Ekran (LCD Flipbook yaması), kalıcı `.tendies` duvar kağıdı koleksiyonları, termal kısıtlama anahtarı, uygulama içi güncelleme ve Mac ile eşitlenmiş anonim mesajlaşma.
 - **Baseband:** SIM kart takılıp şebeke alınabiliyor, mobil internet sorunsuz çalışıyor. Arama ve SMS tarafında bilinen sorunlar var.
-- **Donanım:** Wi-Fi, Bluetooth, kamera, ekran, dokunmatik, hoparlör, mikrofon, Taptic Engine, pil yüzdesi/şarj ve konum servisleri çalışıyor.
-- **Offline gömülü gelenler:** Sileo, OpenSSH ve tüm sistem yamaları kurulum imajına baştan işleniyor.
+- **Donanım ve Uygulamalar:** Wi-Fi, Bluetooth, kamera, ekran, dokunmatik, hoparlör, mikrofon, Taptic Engine, pil yüzdesi/şarj, konum servisleri ve Sağlık (`Health.app`) çalışıyor.
+- **Offline gömülü gelenler:** `yigitzra1n.app`, Sileo, OpenSSH ve tüm sistem yamaları kurulum imajına baştan işleniyor.
 
 ## Çalışmayanlar ve bilinen sorunlar
 
@@ -235,20 +240,23 @@ Telefon tamamen kapandığında DFU moduna alıp şu komutu çalıştırın:
 - Açılıştaki sistem yazılarını görmek için: `./yigitzra1n.sh boot --verbose`
 - Salt-okunur mühürlü SSV ile açmak için: `./yigitzra1n.sh boot --sealed-ssv`
 
-### Mevcut v2.0 / v2.1 kurulumunu yükseltme (`patch-pmu`)
+### Mevcut v2.0–v2.2 kurulumunu yükseltme (`patch-pmu` & `install-app`)
 
-Telefonunuzda zaten yigitzra1n v2.0 veya v2.1 kuruluysa `AppleD2255PMU` (~3 kat daha hızlı boot ve temiz kapanma) için sıfırdan kurulum yapmanıza gerek yok. Aracı güncelleyip açık iOS 16 cihazınızı USB ile bağlayın ve çalıştırın:
+Telefonunuzda zaten yigitzra1n v2.0–v2.2 kuruluysa `AppleD2255PMU`, termal kısma düzeltmesi ve `yigitzra1n.app` için sıfırdan kurulum yapmanıza gerek yok. Aracı güncelleyip açık iOS 16 cihazınızı USB ile bağlayın ve çalıştırın:
 
 ```bash
 ./yigitzra1n.sh update
 ./yigitzra1n.sh patch-pmu
+./yigitzra1n.sh install-app
 ```
 
-Bu komut v2.2 çekirdeğini ve DeviceTree'yi hazırlar, mevcut Preboot dosyalarınızı yedekler, cihazınızın `IM4M` biletlerini koruyarak USB SSH üzerinden yazar ve RTC/saat önbelleğini sıfırlar. Geri dönmek için `--restore`, yeniden derlemek için `--rebuild` kullanabilirsiniz.
+- `patch-pmu` `AppleD2255PMU` çekirdeğini ve DeviceTree'yi hazırlar, mevcut Preboot dosyalarınızı yedekler, cihazınızın `IM4M` biletlerini koruyarak USB SSH üzerinden yazar, termal kısıtlama düzeltmesini (`.orig` yedeğiyle) uygular ve RTC/saat önbelleğini sıfırlar (`--restore` ile geri dönebilir, `--rebuild` ile yeniden derleyebilirsiniz).
+- `install-app` `yigitzra1n.app` uygulamasını, `libyigitzra1n_sb.dylib` yamasını (SpringBoard weak injection + yedek), `ios16_sshd_launcher` v7'yi (reboot sonrası ayar kalıcılığı), Mac anonim mesaj kimliğini ve termal düzeltmeyi tek komutla kurar/günceller.
 
 ## Diğer Komutlar
 
-- `./yigitzra1n.sh patch-pmu` — Mevcut v2.0/v2.1 kurulumuna USB SSH üzerinden v2.2 `AppleD2255PMU` yükseltmesi uygular (`--restore`, `--rebuild`).
+- `./yigitzra1n.sh patch-pmu` — Mevcut v2.0–v2.2 kurulumuna USB SSH üzerinden `AppleD2255PMU` + termal düzeltme yükseltmesi uygular (`--restore`, `--rebuild`).
+- `./yigitzra1n.sh install-app` — Mevcut iOS 16 cihazına USB SSH üzerinden `yigitzra1n.app` ve SpringBoard yamasını kurar/günceller.
 - `./yigitzra1n.sh export-block` — Cihazınıza özel boot bloğunu yedekler *(yedeğini almanız iyi olur)*.
 - `./yigitzra1n.sh import-block <dosya.bin>` — Yedeklediğiniz boot bloğunu geri yükler.
 - `./yigitzra1n.sh sideload <uygulama.ipa>` — USB üzerinden doğrudan `.ipa` kurar (`--list`, `--uninstall <id>`).

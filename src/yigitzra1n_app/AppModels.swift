@@ -1,0 +1,197 @@
+import Foundation
+
+let YIGITZRA1N_APP_VERSION: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
+
+struct TweaksConfig: Codable, Equatable {
+    var dynamicIslandSubtype: Int = 0
+    var diInScreenshots: Bool = false
+    var fixDiCorners: Bool = true
+    var compactDi: Bool = false
+    var homeSafeArea: Bool = false
+    var statusBarStyle: String = ""
+    var tapToWake: Bool = false
+    var alwaysOnDisplay: Bool = false
+    var stageManager: Bool = false
+    var ipadApps: Bool = false
+    var disableShutter: Bool = false
+    var modelName: String = "iPhone 6s"
+    var origModelName: String = "iPhone 6s"
+    var lockscreenFootnote: String = ""
+    var dontLockAfterRespring: Bool = false
+    var dontDimOnAc: Bool = false
+    var hideLowPowerAlerts: Bool = false
+    var neverBreadcrumb: Bool = false
+    var showBuildNumber: Bool = false
+    var disableSecondsHand: Bool = false
+    var metalHud: Bool = false
+    var visualizeTouches: Bool = false
+    var hideRespringLogo: Bool = false
+    var disableOta: Bool = false
+    var disableThermalThrottling: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case dynamicIslandSubtype = "dynamic_island_subtype"
+        case diInScreenshots = "di_in_screenshots"
+        case fixDiCorners = "fix_di_corners"
+        case compactDi = "compact_di"
+        case homeSafeArea = "home_safe_area"
+        case statusBarStyle = "status_bar_style"
+        case tapToWake = "tap_to_wake"
+        case alwaysOnDisplay = "always_on_display"
+        case stageManager = "stage_manager"
+        case ipadApps = "ipad_apps"
+        case disableShutter = "disable_shutter"
+        case modelName = "model_name"
+        case origModelName = "orig_model_name"
+        case lockscreenFootnote = "lockscreen_footnote"
+        case dontLockAfterRespring = "dont_lock_after_respring"
+        case dontDimOnAc = "dont_dim_on_ac"
+        case hideLowPowerAlerts = "hide_low_power_alerts"
+        case neverBreadcrumb = "never_breadcrumb"
+        case showBuildNumber = "show_build_number"
+        case disableSecondsHand = "disable_seconds_hand"
+        case metalHud = "metal_hud"
+        case visualizeTouches = "visualize_touches"
+        case hideRespringLogo = "hide_respring_logo"
+        case disableOta = "disable_ota"
+        case disableThermalThrottling = "disable_thermal_throttling"
+    }
+}
+
+struct InstalledDescriptor: Codable, Identifiable, Equatable {
+    var ext: String
+    var uuid: String
+    var sizeKb: Int
+
+    var id: String { "\(ext)::\(uuid)" }
+
+    var shortExt: String {
+        if ext.contains("CollectionsPoster") { return "Collections" }
+        if ext.contains("PhotosPosterProvider") { return "Photos" }
+        if ext.contains("MercuryPoster") { return "Mercury" }
+        return ext
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ext
+        case uuid
+        case sizeKb = "size_kb"
+    }
+}
+
+struct PosterBoardStatus: Codable, Equatable {
+    var found: Bool = false
+    var path: String = ""
+    var collectionsCount: Int = 0
+    var photosCount: Int = 0
+    var mercuryCount: Int = 0
+    var galleryCacheFiles: Int = 0
+    var installedDescriptors: [InstalledDescriptor] = []
+
+    enum CodingKeys: String, CodingKey {
+        case found
+        case path
+        case collectionsCount = "collections_count"
+        case photosCount = "photos_count"
+        case mercuryCount = "mercury_count"
+        case galleryCacheFiles = "gallery_cache_files"
+        case installedDescriptors = "installed_descriptors"
+    }
+}
+
+struct DeviceStatus: Codable {
+    var ok: Bool
+    var rootOk: Bool
+    var board: String
+    var productType: String
+    var iosVersion: String
+    var buildVersion: String
+    var pmuActive: Bool
+    var hasGestaltBackup: Bool
+    var deviceClientId: String
+    var tweaks: TweaksConfig
+    var posterboard: PosterBoardStatus
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case rootOk = "root_ok"
+        case board
+        case productType = "product_type"
+        case iosVersion = "ios_version"
+        case buildVersion = "build_version"
+        case pmuActive = "pmu_active"
+        case hasGestaltBackup = "has_gestalt_backup"
+        case deviceClientId = "device_client_id"
+        case tweaks
+        case posterboard
+    }
+}
+
+struct HelperResult: Codable {
+    var ok: Bool
+    var error: String?
+    var unsafeContainer: Bool?
+    var installedCount: Int?
+    var containerApplied: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case error
+        case unsafeContainer = "unsafe_container"
+        case installedCount = "installed_count"
+        case containerApplied = "container_applied"
+    }
+}
+
+struct GitHubAsset: Codable {
+    var name: String
+    var browserDownloadUrl: String
+    var size: Int
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case browserDownloadUrl = "browser_download_url"
+        case size
+    }
+}
+
+struct GitHubRelease: Codable, Identifiable {
+    var id: Int
+    var tagName: String
+    var name: String?
+    var body: String?
+    var publishedAt: String?
+    var assets: [GitHubAsset]
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case tagName = "tag_name"
+        case name
+        case body
+        case publishedAt = "published_at"
+        case assets
+    }
+}
+
+struct TelemetryMessage: Codable, Identifiable {
+    var id: Int
+    var ts: Int
+    var context: String?
+    var body: String?
+    var reply: String?
+    var replyTs: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case ts
+        case context
+        case body
+        case reply
+        case replyTs = "reply_ts"
+    }
+}
+
+struct TelemetryMessagesResponse: Codable {
+    var ok: Bool
+    var messages: [TelemetryMessage]?
+}

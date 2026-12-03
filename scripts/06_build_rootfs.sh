@@ -373,6 +373,16 @@ if [[ -d "$MNT_R15/usr/lib/bbmasks" ]]; then
 fi
 copy_if_exists "$MNT_R15/System/Library/ThermalMonitor/N71AP-Info.plist" "$MNT_R16/System/Library/ThermalMonitor/N71AP-Info.plist"
 copy_if_exists "$MNT_R15/System/Library/ThermalMonitor/N71mAP-Info.plist" "$MNT_R16/System/Library/ThermalMonitor/N71mAP-Info.plist"
+mkdir -p "$MNT_R16/usr/local/share/backups"
+for tm_board in N71AP N71mAP; do
+  tm_p="$MNT_R16/System/Library/ThermalMonitor/${tm_board}-Info.plist"
+  if [[ -f "$tm_p" ]]; then
+    "$VENV_PY" "$ROOT_DIR/scripts/patch_thermal_plist.py" "$tm_p" \
+      --backup "$MNT_R16/usr/local/share/backups/${tm_board}-Info.plist.orig"
+    chown root:wheel "$tm_p" "$MNT_R16/usr/local/share/backups/${tm_board}-Info.plist.orig"
+    chmod 644 "$tm_p" "$MNT_R16/usr/local/share/backups/${tm_board}-Info.plist.orig"
+  fi
+done
 copy_if_exists "$MNT_R15/System/Library/Frameworks/MediaToolbox.framework/N71" "$MNT_R16/System/Library/Frameworks/MediaToolbox.framework/N71"
 copy_if_exists "$MNT_R15/System/Library/Frameworks/MediaToolbox.framework/N71m" "$MNT_R16/System/Library/Frameworks/MediaToolbox.framework/N71m"
 copy_if_exists "$MNT_R15/System/Library/PrivateFrameworks/ACTFramework.framework/N71" "$MNT_R16/System/Library/PrivateFrameworks/ACTFramework.framework/N71"
@@ -426,7 +436,7 @@ if [[ -n "$IP8_APP" ]]; then
   extract_zip_entry "$IPSW_IP8" "$IP8_APP" "$TMP_WORK/dmgs/ip8_app.dmg" "iPhone 8 Cryptex AppOS ($IP8_APP)"
   hdiutil attach -readonly -noverify -noautoopen -nobrowse -mountpoint "$MNT_IP8_APP" "$TMP_WORK/dmgs/ip8_app.dmg" >/dev/null
 fi
-for app in MobilePhone.app FTMInternal-4.app Passbook.app Calculator.app Compass.app; do
+for app in MobilePhone.app FTMInternal-4.app Passbook.app Calculator.app Compass.app Health.app; do
   for app_dir in "$MNT_IP8/Applications" "$MNT_IP8/var/staged_system_apps" "$MNT_IP8_APP/Applications"; do
     if [[ -d "$app_dir/$app" ]]; then
       copy_if_exists "$app_dir/$app" "$MNT_R16/Applications/$app"
@@ -477,6 +487,7 @@ copy_if_exists "$MNT_IP8/System/Library/PrivateFrameworks/ControlCenterServices.
 copy_if_exists "$MNT_IP8/System/Library/PrivateFrameworks/ControlCenterUI.framework/DefaultModuleSettings~iphone.plist" "$MNT_R16/System/Library/PrivateFrameworks/ControlCenterUI.framework/DefaultModuleSettings~iphone.plist"
 copy_if_exists "$MNT_IP8/System/Library/PreferenceBundles/CompassSettings.bundle" "$MNT_R16/System/Library/PreferenceBundles/CompassSettings.bundle"
 copy_if_exists "$MNT_IP8/System/Library/PreferenceBundles/MobilePhoneSettings.bundle" "$MNT_R16/System/Library/PreferenceBundles/MobilePhoneSettings.bundle"
+copy_if_exists "$MNT_IP8/System/Library/PreferenceBundles/HealthSettings.bundle" "$MNT_R16/System/Library/PreferenceBundles/HealthSettings.bundle"
 
 copy_if_exists "$MNT_IP8/System/Library/PrivateFrameworks/TextInputUI.framework/Assets.car" "$MNT_R16/System/Library/PrivateFrameworks/TextInputUI.framework/Assets.car"
 copy_if_exists "$MNT_IP8/System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat" "$MNT_R16/System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat"
@@ -647,6 +658,11 @@ cp -f "$BIN_DIR/libn71m_tipsmodel.dylib" "$MNT_R16/usr/lib/libn71m_tipsmodel.dyl
 cp -f "$BIN_DIR/libn71m_pridefix.dylib" "$MNT_R16/usr/lib/libn71m_pridefix.dylib"
 cp -f "$BIN_DIR/libn71m_sirifix.dylib" "$MNT_R16/usr/lib/libn71m_sirifix.dylib"
 cp -f "$BIN_DIR/libn71m_notesfix.dylib" "$MNT_R16/usr/lib/libn71m_notesfix.dylib"
+if [[ -f "$BIN_DIR/libyigitzra1n_sb.dylib" ]]; then
+  cp -f "$BIN_DIR/libyigitzra1n_sb.dylib" "$MNT_R16/usr/lib/libyigitzra1n_sb.dylib"
+  chown root:wheel "$MNT_R16/usr/lib/libyigitzra1n_sb.dylib"
+  chmod 755 "$MNT_R16/usr/lib/libyigitzra1n_sb.dylib"
+fi
 chown root:wheel \
   "$MNT_R16/usr/local/libexec/sn2400_charger_daemon" \
   "$MNT_R16/usr/local/libexec/ios16_sshd_launcher" \
@@ -673,15 +689,42 @@ chmod 755 \
 chown root:wheel "$MNT_R16/usr/local/share/yigitzra1n/statusBarOverrides"
 chmod 644 "$MNT_R16/usr/local/share/yigitzra1n/statusBarOverrides"
 
+"$VENV_PY" - "$MNT_R16/usr/local/share/yigitzra1n/client_id" <<'PY' || true
+import hashlib, pathlib, re, subprocess, sys
+out = subprocess.check_output(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], text=True, stderr=subprocess.DEVNULL, timeout=2.0)
+m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
+if m:
+    cid = hashlib.pbkdf2_hmac("sha256", m.group(1).strip().encode("utf-8"), b"yigitzra1n:one-way-anon-client:v1", 200_000).hex()[:16]
+    p = pathlib.Path(sys.argv[1])
+    p.write_text(cid + "\n", encoding="utf-8")
+PY
+if [[ -f "$MNT_R16/usr/local/share/yigitzra1n/client_id" ]]; then
+  chown root:wheel "$MNT_R16/usr/local/share/yigitzra1n/client_id"
+  chmod 644 "$MNT_R16/usr/local/share/yigitzra1n/client_id"
+fi
+
+if [[ -d "$BUILD_DIR/yigitzra1n.app" && -f "$BUILD_DIR/yigitzra1n.app/yigitzra1n" ]]; then
+  rm -rf "$MNT_R16/Applications/yigitzra1n.app"
+  ditto "$BUILD_DIR/yigitzra1n.app" "$MNT_R16/Applications/yigitzra1n.app"
+  chown -R root:wheel "$MNT_R16/Applications/yigitzra1n.app"
+  chmod 755 "$MNT_R16/Applications/yigitzra1n.app" "$MNT_R16/Applications/yigitzra1n.app/yigitzra1n" "$MNT_R16/Applications/yigitzra1n.app/yigitzra1n-helper"
+  echo "[+] Installed yigitzra1n.app into /Applications/yigitzra1n.app"
+fi
+
 patch_offline_macho() {
   local target="$1"
   local bkp="$2"
   local dylib="$3"
   local bid="$4"
+  local weak_flag="${5:-}"
   [[ -f "$target" ]] || return 0
   cp -p "$target" "$MNT_R16/usr/local/share/backups/$bkp"
   codesign -d --entitlements - --xml "$target" 2>/dev/null > "$TMP_WORK/$bkp.ent.plist" || true
-  "$VENV_PY" "$ROOT_DIR/scripts/inject_dylib.py" "$target" "$dylib" "$TMP_WORK/$bkp.patched"
+  if [[ "$weak_flag" == "--weak" ]]; then
+    "$VENV_PY" "$ROOT_DIR/scripts/inject_dylib.py" --weak "$target" "$dylib" "$TMP_WORK/$bkp.patched"
+  else
+    "$VENV_PY" "$ROOT_DIR/scripts/inject_dylib.py" "$target" "$dylib" "$TMP_WORK/$bkp.patched"
+  fi
   if [[ -s "$TMP_WORK/$bkp.ent.plist" ]]; then
     codesign -f -s - -i "$bid" --entitlements "$TMP_WORK/$bkp.ent.plist" "$TMP_WORK/$bkp.patched"
   else
@@ -702,6 +745,9 @@ patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/WatchFacesWallpap
 patch_offline_macho "$MNT_R16/var/staged_system_apps/MobileNotes.app/MobileNotes" "MobileNotes.orig" "/usr/lib/libn71m_notesfix.dylib" "com.apple.mobilenotes"
 patch_offline_macho "$MNT_R16/Applications/MobileNotes.app/MobileNotes" "MobileNotes.orig" "/usr/lib/libn71m_notesfix.dylib" "com.apple.mobilenotes"
 patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd" "corespeechd.orig" "/usr/lib/libn71m_sirifix.dylib" "com.apple.corespeechd"
+if [[ -f "$MNT_R16/usr/lib/libyigitzra1n_sb.dylib" ]]; then
+  patch_offline_macho "$MNT_R16/System/Library/CoreServices/SpringBoard.app/SpringBoard" "SpringBoard.orig" "/usr/lib/libyigitzra1n_sb.dylib" "com.apple.springboard" "--weak"
+fi
 
 if [[ -f "$MNT_R16/usr/libexec/backboardd" ]]; then
   echo "  [*] Patching backboardd (UI-sensor bs_map -> bs_compactMap)..."
