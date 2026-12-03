@@ -56,6 +56,43 @@ struct TweaksConfig: Codable, Equatable {
         case disableOta = "disable_ota"
         case disableThermalThrottling = "disable_thermal_throttling"
     }
+
+    init() {}
+
+    private static func flexBool(_ c: KeyedDecodingContainer<CodingKeys>, _ k: CodingKeys, _ def: Bool) -> Bool {
+        if let b = try? c.decode(Bool.self, forKey: k) { return b }
+        if let i = try? c.decode(Int.self, forKey: k) { return i != 0 }
+        return def
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dynamicIslandSubtype = (try? c.decode(Int.self, forKey: .dynamicIslandSubtype)) ?? 0
+        diInScreenshots = Self.flexBool(c, .diInScreenshots, false)
+        fixDiCorners = Self.flexBool(c, .fixDiCorners, true)
+        compactDi = Self.flexBool(c, .compactDi, false)
+        homeSafeArea = Self.flexBool(c, .homeSafeArea, false)
+        statusBarStyle = (try? c.decode(String.self, forKey: .statusBarStyle)) ?? ""
+        tapToWake = Self.flexBool(c, .tapToWake, false)
+        alwaysOnDisplay = Self.flexBool(c, .alwaysOnDisplay, false)
+        stageManager = Self.flexBool(c, .stageManager, false)
+        ipadApps = Self.flexBool(c, .ipadApps, false)
+        disableShutter = Self.flexBool(c, .disableShutter, false)
+        modelName = (try? c.decode(String.self, forKey: .modelName)) ?? "iPhone 6s"
+        origModelName = (try? c.decode(String.self, forKey: .origModelName)) ?? "iPhone 6s"
+        lockscreenFootnote = (try? c.decode(String.self, forKey: .lockscreenFootnote)) ?? ""
+        dontLockAfterRespring = Self.flexBool(c, .dontLockAfterRespring, false)
+        dontDimOnAc = Self.flexBool(c, .dontDimOnAc, false)
+        hideLowPowerAlerts = Self.flexBool(c, .hideLowPowerAlerts, false)
+        neverBreadcrumb = Self.flexBool(c, .neverBreadcrumb, false)
+        showBuildNumber = Self.flexBool(c, .showBuildNumber, false)
+        disableSecondsHand = Self.flexBool(c, .disableSecondsHand, false)
+        metalHud = Self.flexBool(c, .metalHud, false)
+        visualizeTouches = Self.flexBool(c, .visualizeTouches, false)
+        hideRespringLogo = Self.flexBool(c, .hideRespringLogo, false)
+        disableOta = Self.flexBool(c, .disableOta, false)
+        disableThermalThrottling = Self.flexBool(c, .disableThermalThrottling, false)
+    }
 }
 
 struct InstalledDescriptor: Codable, Identifiable, Equatable {

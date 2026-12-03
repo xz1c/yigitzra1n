@@ -614,9 +614,9 @@ static int cmd_status(void) {
     NSDictionary *tweaks = @{
         @"dynamic_island_subtype": @(diSubtype),
         @"di_in_screenshots": @([sbP[@"SBAlwaysShowSystemApertureInSnapshots"] boolValue]),
-        @"fix_di_corners": @(diActive && [ygSbP[@"fix_di_corners"] boolValue]),
-        @"compact_di": @(diActive && [ygSbP[@"compact_di"] boolValue]),
-        @"home_safe_area": @(diActive && [ygSbP[@"home_safe_area"] boolValue]),
+        @"fix_di_corners": (diActive && [ygSbP[@"fix_di_corners"] boolValue]) ? @YES : @NO,
+        @"compact_di": (diActive && [ygSbP[@"compact_di"] boolValue]) ? @YES : @NO,
+        @"home_safe_area": (diActive && [ygSbP[@"home_safe_area"] boolValue]) ? @YES : @NO,
         @"status_bar_style": sbStyle,
         @"tap_to_wake": @([ce[@"yZf3GTRMGTuwSV/lD7Cagw"] boolValue]),
         @"always_on_display": @([ce[@"j8/Omm6s1lsmTDFsXjsBfA"] boolValue]),
