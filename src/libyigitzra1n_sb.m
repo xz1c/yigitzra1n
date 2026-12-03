@@ -1,9 +1,13 @@
-#import <Foundation/Foundation.h>
-#import <dlfcn.h>
-#import <objc/message.h>
-#import <objc/runtime.h>
-#import <stdio.h>
-#import <string.h>
+#import <Foundation/NSObject.h>
+#import <Foundation/NSString.h>
+#import <Foundation/NSDictionary.h>
+#import <Foundation/NSValue.h>
+#include <dlfcn.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
 
 typedef struct { double width; double height; } YGSize;
 typedef struct { double x; double y; } YGPoint;
@@ -80,7 +84,7 @@ static BOOL is_aperture_view(id obj) {
 }
 
 static void yg_viewSetContCR(id self, SEL _cmd, double r) {
-    if (r > 45.0 && r < 260.0 && [NSThread isMainThread] && is_aperture_view(self)) {
+    if (r > 45.0 && r < 260.0 && pthread_main_np() != 0 && is_aperture_view(self)) {
         r = 43.67;
     }
     if (g_orig_viewSetContCR) g_orig_viewSetContCR(self, _cmd, r);

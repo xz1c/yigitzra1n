@@ -215,14 +215,17 @@ def main() -> None:
             print("  [+] Applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/)")
 
         print("[5/5] Reloading SpringBoard & verifying helper status...")
-        sh("nohup /var/jb/usr/bin/sbreload >/dev/null 2>&1 &")
+        sh("nohup sh -c '[ -x /var/jb/usr/bin/sbreload ] && /var/jb/usr/bin/sbreload || killall -9 SpringBoard' >/dev/null 2>&1 &")
         time.sleep(5)
         _, st_out, _ = sh("/Applications/yigitzra1n.app/yigitzra1n-helper status")
-        st = json.loads(st_out)
-        print(
-            f"[+] yigitzra1n.app ready! root={st.get('root_ok')} client_id={st.get('device_client_id')} "
-            f"thermal_off={st.get('tweaks', {}).get('disable_thermal_throttling')}"
-        )
+        try:
+            st = json.loads(st_out)
+            print(
+                f"[+] yigitzra1n.app ready! root={st.get('root_ok')} client_id={st.get('device_client_id')} "
+                f"thermal_off={st.get('tweaks', {}).get('disable_thermal_throttling')}"
+            )
+        except Exception:
+            print("[+] yigitzra1n.app installed! (SpringBoard is still restarting.)")
 
 if __name__ == "__main__":
     main()

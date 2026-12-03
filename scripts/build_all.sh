@@ -64,15 +64,15 @@ PY
   return 0
 }
 
-CURRENT_STEP="1/15 fast_dns.dylib"
-echo "[1/15] Building fast_dns.dylib (macOS local DNS + TSS RootTicket hash interposer)..."
+CURRENT_STEP="1/17 fast_dns.dylib"
+echo "[1/17] Building fast_dns.dylib (macOS local DNS + TSS RootTicket hash interposer)..."
 run_logged "$LINENO" clang -O2 -dynamiclib -Wall -Wextra \
   "$ROOT_DIR/src/fast_dns.c" -lcurl \
   -o "$BIN_DIR/fast_dns.dylib"
 codesign -f -s - "$BIN_DIR/fast_dns.dylib" 2>/dev/null || true
 
-CURRENT_STEP="2/15 hw_init_probe.bin"
-echo "[2/15] Building hw_init_probe.bin (PongoOS ARM64 kext bundle: Touch+WLAN+BT+CamLDO+SN2400+BootLogo)..."
+CURRENT_STEP="2/17 hw_init_probe.bin"
+echo "[2/17] Building hw_init_probe.bin (PongoOS ARM64 kext bundle: Touch+WLAN+BT+CamLDO+SN2400+BootLogo)..."
 run_logged "$LINENO" clang -target arm64-apple-darwin -Os -mkernel -ffreestanding -fno-stack-protector \
   -Wall -Wextra -Wl,-kext -Wl,-undefined,dynamic_lookup -nostdlib \
   "$ROOT_DIR/src/hw_init_probe.c" \
@@ -90,84 +90,84 @@ echo "[*] Using iOS SDK: $IOS_SDK"
 
 CLANG=(clang -isysroot "$IOS_SDK" -target arm64-apple-ios15.0 -O2 -Wall -Wextra)
 
-CURRENT_STEP="3/15 sn2400_charger_daemon"
-echo "[3/15] Building sn2400_charger_daemon (v9: boot clock, D2255 rails, AOP, 0x1d=0x00 + brief HDQ, live mAh SOC, adaptive 1.5A)..."
+CURRENT_STEP="3/17 sn2400_charger_daemon"
+echo "[3/17] Building sn2400_charger_daemon (v9: boot clock, D2255 rails, AOP, 0x1d=0x00 + brief HDQ, live mAh SOC, adaptive 1.5A)..."
 run_logged "$LINENO" "${CLANG[@]}" -framework CoreFoundation \
   "$ROOT_DIR/src/sn2400_charger_daemon.c" \
   -o "$BIN_DIR/sn2400_charger_daemon"
 run_logged "$LINENO" codesign -f -s - --entitlements "$ROOT_DIR/entitlements/sn2400_charger_daemon.entitlements.plist" \
   "$BIN_DIR/sn2400_charger_daemon"
 
-CURRENT_STEP="4/15 libn71m_avgestalt.dylib"
-echo "[4/15] Building libn71m_avgestalt.dylib (Camera & Preferences N71/N71m capability fix)..."
+CURRENT_STEP="4/17 libn71m_avgestalt.dylib"
+echo "[4/17] Building libn71m_avgestalt.dylib (Camera & Preferences N71/N71m capability fix)..."
 run_logged "$LINENO" "${CLANG[@]}" -dynamiclib -framework Foundation \
   -install_name /usr/lib/libn71m_avgestalt.dylib \
   "$ROOT_DIR/src/libn71m_avgestalt.m" \
   -o "$BIN_DIR/libn71m_avgestalt.dylib"
 run_logged "$LINENO" codesign -f -s - "$BIN_DIR/libn71m_avgestalt.dylib"
 
-CURRENT_STEP="5/15 libn71m_tipsmodel.dylib"
-echo "[5/15] Building libn71m_tipsmodel.dylib (Tips.app / tipsd A1905 model hook)..."
+CURRENT_STEP="5/17 libn71m_tipsmodel.dylib"
+echo "[5/17] Building libn71m_tipsmodel.dylib (Tips.app / tipsd A1905 model hook)..."
 run_logged "$LINENO" "${CLANG[@]}" -dynamiclib -framework Foundation \
   -install_name /usr/lib/libn71m_tipsmodel.dylib \
   "$ROOT_DIR/src/libn71m_tipsmodel.m" \
   -o "$BIN_DIR/libn71m_tipsmodel.dylib"
 run_logged "$LINENO" codesign -f -s - "$BIN_DIR/libn71m_tipsmodel.dylib"
 
-CURRENT_STEP="6/15 sleepd_stub"
-echo "[6/15] Building sleepd_stub..."
+CURRENT_STEP="6/17 sleepd_stub"
+echo "[6/17] Building sleepd_stub..."
 run_logged "$LINENO" "${CLANG[@]}" "$ROOT_DIR/src/sleepd_stub.c" -o "$BIN_DIR/sleepd_stub"
 run_logged "$LINENO" codesign -f -s - --entitlements "$ROOT_DIR/entitlements/sleepd_stub.entitlements.plist" \
   "$BIN_DIR/sleepd_stub"
 
-CURRENT_STEP="7/15 ios16_sshd_launcher"
-echo "[7/15] Building ios16_sshd_launcher (native Mach-O OpenSSH bootstrapper, zero /bin/sh dependency)..."
+CURRENT_STEP="7/17 ios16_sshd_launcher"
+echo "[7/17] Building ios16_sshd_launcher (native Mach-O OpenSSH bootstrapper, zero /bin/sh dependency)..."
 run_logged "$LINENO" "${CLANG[@]}" "$ROOT_DIR/src/ios16_sshd_launcher.c" -o "$BIN_DIR/ios16_sshd_launcher"
 run_logged "$LINENO" codesign -f -s - --entitlements "$ROOT_DIR/entitlements/sshd_launcher.entitlements.plist" \
   "$BIN_DIR/ios16_sshd_launcher"
 
-CURRENT_STEP="8/15 ssh_rd_init"
-echo "[8/15] Building ssh_rd_init (native Mach-O Maintenance SSH RamDisk supervisor)..."
+CURRENT_STEP="8/17 ssh_rd_init"
+echo "[8/17] Building ssh_rd_init (native Mach-O Maintenance SSH RamDisk supervisor)..."
 run_logged "$LINENO" "${CLANG[@]}" "$ROOT_DIR/src/ssh_rd_init.c" -o "$BIN_DIR/ssh_rd_init"
 run_logged "$LINENO" codesign -f -s - --entitlements "$ROOT_DIR/entitlements/sshd_launcher.entitlements.plist" \
   "$BIN_DIR/ssh_rd_init"
 
-CURRENT_STEP="9/15 rd_reset_apfs"
-echo "[9/15] Building rd_reset_apfs (native SSH RamDisk unmount + APFS container reset helper)..."
+CURRENT_STEP="9/17 rd_reset_apfs"
+echo "[9/17] Building rd_reset_apfs (native SSH RamDisk unmount + APFS container reset helper)..."
 run_logged "$LINENO" "${CLANG[@]}" "$ROOT_DIR/src/rd_reset_apfs.c" -o "$BIN_DIR/rd_reset_apfs"
 run_logged "$LINENO" codesign -f -s - --entitlements "$ROOT_DIR/entitlements/sshd_launcher.entitlements.plist" \
   "$BIN_DIR/rd_reset_apfs"
 
-CURRENT_STEP="10/15 yigitzra1n_givemeroot"
-echo "[10/15] Building yigitzra1n_givemeroot (Sileo root bridge for nosuid RootFS)..."
+CURRENT_STEP="10/17 yigitzra1n_givemeroot"
+echo "[10/17] Building yigitzra1n_givemeroot (Sileo root bridge for nosuid RootFS)..."
 run_logged "$LINENO" "${CLANG[@]}" "$ROOT_DIR/src/yigitzra1n_givemeroot.c" -o "$BIN_DIR/yigitzra1n_givemeroot"
 run_logged "$LINENO" codesign -f -s - --entitlements "$ROOT_DIR/entitlements/givemeroot.entitlements.plist" \
   "$BIN_DIR/yigitzra1n_givemeroot"
 
-CURRENT_STEP="11/15 bbupdaterpatch_n71"
-echo "[11/15] Building bbupdaterpatch_n71 (macOS host RamDisk Mav13 telephony profile patcher)..."
+CURRENT_STEP="11/17 bbupdaterpatch_n71"
+echo "[11/17] Building bbupdaterpatch_n71 (macOS host RamDisk Mav13 telephony profile patcher)..."
 run_logged "$LINENO" clang -O2 -Wall -Wextra \
   "$ROOT_DIR/src/bbupdaterpatch_n71.c" \
   -o "$BIN_DIR/bbupdaterpatch_n71"
 codesign -f -s - "$BIN_DIR/bbupdaterpatch_n71" 2>/dev/null || true
 
-CURRENT_STEP="12/15 dscpatch_n71"
-echo "[12/15] Building dscpatch_n71 (macOS host ARM64 DSC Mav13 telephony profile + SHA256 CD patcher)..."
+CURRENT_STEP="12/17 dscpatch_n71"
+echo "[12/17] Building dscpatch_n71 (macOS host ARM64 DSC Mav13 telephony profile + SHA256 CD patcher)..."
 run_logged "$LINENO" clang -O2 -Wall -Wextra \
   "$ROOT_DIR/src/dscpatch_n71.c" \
   -o "$BIN_DIR/dscpatch_n71"
 codesign -f -s - "$BIN_DIR/dscpatch_n71" 2>/dev/null || true
 
-CURRENT_STEP="13/15 libn71m_pridefix.dylib"
-echo "[13/15] Building libn71m_pridefix.dylib (A9 Metal non-uniform threadgroup guard for PridePosterExtension)..."
+CURRENT_STEP="13/17 libn71m_pridefix.dylib"
+echo "[13/17] Building libn71m_pridefix.dylib (A9 Metal non-uniform threadgroup guard for PridePosterExtension)..."
 run_logged "$LINENO" "${CLANG[@]}" -dynamiclib -framework Foundation \
   -install_name /usr/lib/libn71m_pridefix.dylib \
   "$ROOT_DIR/src/libn71m_pridefix.m" \
   -o "$BIN_DIR/libn71m_pridefix.dylib"
 run_logged "$LINENO" codesign -f -s - "$BIN_DIR/libn71m_pridefix.dylib"
 
-CURRENT_STEP="14/15 libn71m_sirifix.dylib"
-echo "[14/15] Building libn71m_sirifix.dylib (corespeechd ADAMSRSensorWriter weak-SensorKit NULL guard)..."
+CURRENT_STEP="14/17 libn71m_sirifix.dylib"
+echo "[14/17] Building libn71m_sirifix.dylib (corespeechd ADAMSRSensorWriter weak-SensorKit NULL guard)..."
 run_logged "$LINENO" "${CLANG[@]}" -dynamiclib -framework Foundation \
   -install_name /usr/lib/libn71m_sirifix.dylib \
   "$ROOT_DIR/src/libn71m_sirifix.m" \
