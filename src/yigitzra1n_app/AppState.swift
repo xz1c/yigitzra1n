@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 
 final class AppState: ObservableObject {
+    private static let appliedAssetKey = "yg_applied_app_asset_stamp"
+
     @Published var status: DeviceStatus?
     @Published var tweaks: TweaksConfig = TweaksConfig()
     @Published var savedTweaks: TweaksConfig = TweaksConfig()
@@ -14,11 +16,14 @@ final class AppState: ObservableObject {
     @Published var isLoadingReleases: Bool = false
     @Published var releasesError: String?
     @Published var isUpdatingApp: Bool = false
+    @Published var updateStatusText: String?
 
     @Published var messages: [TelemetryMessage] = []
     @Published var isLoadingMessages: Bool = false
     @Published var isSendingMessage: Bool = false
     @Published var messagesError: String?
+
+    private var lastAutoCheckDate: Date = .distantPast
 
     var hasUnsavedChanges: Bool {
         tweaks != savedTweaks
@@ -28,6 +33,76 @@ final class AppState: ObservableObject {
         tweaks.visualizeTouches != savedTweaks.visualizeTouches ||
         tweaks.hideRespringLogo != savedTweaks.hideRespringLogo ||
         tweaks.alwaysOnDisplay != savedTweaks.alwaysOnDisplay
+    }
+
+    private func assetStamp(release: GitHubRelease, asset: GitHubAsset) -> String {
+        "\(release.tagName)|\(asset.id ?? 0)|\(asset.updatedAt ?? "")|\(asset.size)"
+    }
+
+    private func compareVersions(_ a: String, _ b: String) -> Int {
+        let pa = a.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
+        let pb = b.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
+        let n = max(pa.count, pb.count)
+        for i in 0..<n {
+            let va = i < pa.count ? pa[i] : 0
+            let vb = i < pb.count ? pb[i] : 0
+            if va != vb { return va > vb ? 1 : -1 }
+        }
+        return 0
+    }
+
+    private func parseISO8601(_ s: String?) -> Date? {
+        guard let s = s, !s.isEmpty else { return nil }
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: s) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: s)
+    }
+
+    private func shouldAutoInstall(release: GitHubRelease, asset: GitHubAsset, stamp: String) -> Bool {
+        let applied = UserDefaults.standard.string(forKey: Self.appliedAssetKey) ?? ""
+        if applied == stamp {
+            return false
+        }
+        if !applied.isEmpty {
+            return true
+        }
+        let verCmp = compareVersions(release.tagName, YIGITZRA1N_APP_VERSION)
+        if verCmp > 0 {
+            return true
+        }
+        if verCmp == 0, let remoteDate = parseISO8601(asset.updatedAt), YIGITZRA1N_BUILD_EPOCH > 0 {
+            if remoteDate.timeIntervalSince1970 > YIGITZRA1N_BUILD_EPOCH + 120 {
+                return true
+            }
+        }
+        UserDefaults.standard.set(stamp, forKey: Self.appliedAssetKey)
+        return false
+    }
+
+    func checkForAutoUpdate(force: Bool = false) {
+        if isUpdatingApp || isLoadingReleases { return }
+        if !force && Date().timeIntervalSince(lastAutoCheckDate) < 30 { return }
+        lastAutoCheckDate = Date()
+        isLoadingReleases = true
+        NetworkService.shared.fetchReleases { result in
+            DispatchQueue.main.async {
+                self.isLoadingReleases = false
+                guard case .success(let list) = result else { return }
+                self.releases = list
+                for rel in list {
+                    if let asset = rel.assets.first(where: { $0.name == "yigitzra1n-app.zip" }) {
+                        let stamp = self.assetStamp(release: rel, asset: asset)
+                        if self.shouldAutoInstall(release: rel, asset: asset, stamp: stamp) {
+                            self.performSelfUpdate(release: rel, asset: asset, auto: true)
+                        }
+                        break
+                    }
+                }
+            }
+        }
     }
 
     func refreshStatus(attempt: Int = 0) {
@@ -73,7 +148,7 @@ final class AppState: ObservableObject {
                     self.isApplying = false
                     if res.ok {
                         self.savedTweaks = cfg
-                        self.infoBanner = respringAfter ? "Ayarlar uygulandı, ekran yenileniyor..." : "Ayarlar kaydedildi."
+                        self.infoBanner = respringAfter ? "Tweaks applied, restarting SpringBoard..." : "Tweaks saved."
                         if respringAfter {
                             DispatchQueue.global(qos: .userInitiated).async {
                                 HelperBridge.shared.respring(withBackboard: needBB)
@@ -82,7 +157,7 @@ final class AppState: ObservableObject {
                             self.refreshStatus()
                         }
                     } else {
-                        self.errorMessage = res.error ?? "Ayarlar uygulanamadı"
+                        self.errorMessage = res.error ?? "Failed to apply tweaks"
                     }
                 }
             } catch {
@@ -103,12 +178,12 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async {
                 self.isApplying = false
                 if res.ok {
-                    self.infoBanner = "Orijinal ayarlara dönüldü, ekran yenileniyor..."
+                    self.infoBanner = "Restored defaults, restarting SpringBoard..."
                     DispatchQueue.global(qos: .userInitiated).async {
                         HelperBridge.shared.respring(withBackboard: true)
                     }
                 } else {
-                    self.errorMessage = res.error ?? "Sıfırlama başarısız"
+                    self.errorMessage = res.error ?? "Reset failed"
                 }
             }
         }
@@ -136,29 +211,52 @@ final class AppState: ObservableObject {
         }
     }
 
-    func performSelfUpdate(asset: GitHubAsset) {
+    func performSelfUpdate(release: GitHubRelease, asset: GitHubAsset, auto: Bool = false) {
+        guard !isUpdatingApp else { return }
+        let stamp = assetStamp(release: release, asset: asset)
         isUpdatingApp = true
         releasesError = nil
-        infoBanner = "Güncelleme indiriliyor..."
+        updateStatusText = auto ? "Updating yigitzra1n (\(release.tagName))..." : "Downloading update..."
+        infoBanner = updateStatusText
         NetworkService.shared.downloadFile(from: asset.browserDownloadUrl) { result in
             switch result {
             case .failure(let err):
                 DispatchQueue.main.async {
                     self.isUpdatingApp = false
-                    self.infoBanner = nil
-                    self.releasesError = err.localizedDescription
+                    self.updateStatusText = nil
+                    if !auto {
+                        self.infoBanner = nil
+                        self.releasesError = err.localizedDescription
+                    } else {
+                        self.infoBanner = nil
+                    }
                 }
             case .success(let localUrl):
+                DispatchQueue.main.async {
+                    self.updateStatusText = "Installing update..."
+                    self.infoBanner = "Installing update..."
+                }
                 DispatchQueue.global(qos: .userInitiated).async {
                     let res = HelperBridge.shared.selfUpdate(zipPath: localUrl.path)
                     try? FileManager.default.removeItem(at: localUrl)
                     DispatchQueue.main.async {
-                        self.isUpdatingApp = false
                         if res.ok {
-                            self.infoBanner = "Güncelleme kuruldu. Uygulamayı kapatıp tekrar aç."
+                            UserDefaults.standard.set(stamp, forKey: Self.appliedAssetKey)
+                            UserDefaults.standard.synchronize()
+                            self.updateStatusText = "Update installed. Restarting..."
+                            self.infoBanner = "Update installed. Restarting..."
+                            DispatchQueue.global(qos: .userInitiated).async {
+                                HelperBridge.shared.relaunchApp()
+                                usleep(150000)
+                                exit(0)
+                            }
                         } else {
+                            self.isUpdatingApp = false
+                            self.updateStatusText = nil
                             self.infoBanner = nil
-                            self.releasesError = res.error ?? "Güncelleme kurulamadı"
+                            if !auto {
+                                self.releasesError = res.error ?? "Failed to install update"
+                            }
                         }
                     }
                 }
@@ -186,7 +284,7 @@ final class AppState: ObservableObject {
     func sendMessage(text: String, onDone: @escaping (Bool) -> Void) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else {
-            messagesError = "Mesaj en az 2 karakter olmalı."
+            messagesError = "Message must be at least 2 characters."
             onDone(false)
             return
         }
@@ -228,7 +326,7 @@ final class AppState: ObservableObject {
             } catch {
                 DispatchQueue.main.async {
                     self.isSendingMessage = false
-                    self.messagesError = "Cihaz kimliği okunamadı: \(error.localizedDescription)"
+                    self.messagesError = "Could not read device ID: \(error.localizedDescription)"
                     onDone(false)
                 }
             }

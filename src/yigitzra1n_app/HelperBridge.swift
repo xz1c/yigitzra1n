@@ -151,4 +151,8 @@ final class HelperBridge {
         }
         return HelperResult(ok: r.code == 0, error: r.stderr)
     }
+
+    func relaunchApp() {
+        _ = run(["relaunch"])
+    }
 }

@@ -1,10 +1,13 @@
 #import <Foundation/Foundation.h>
 #import <CommonCrypto/CommonCrypto.h>
 #import <CommonCrypto/CommonKeyDerivation.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fts.h>
 #include <limits.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1689,15 +1692,50 @@ static int cmd_self_update(NSString *zipPath, NSString *expectedSha) {
     [fm removeItemAtPath:dstOld error:nil];
     [fm removeItemAtPath:tmpDir error:nil];
     sync();
-    run_tool(@"/var/jb/usr/bin/uicache", @[@"-p", dstApp]);
+    if (access("/var/jb/usr/bin/uicache", X_OK) == 0) {
+        run_tool(@"/var/jb/usr/bin/uicache", @[@"-p", dstApp]);
+    }
     print_json(@{@"ok": @YES});
+    return 0;
+}
+
+static int cmd_relaunch(void) {
+    print_json(@{@"ok": @YES});
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        usleep(300000);
+        run_tool(@"/var/jb/usr/bin/killall", @[@"-9", @"yigitzra1n"]);
+        usleep(350000);
+        if (access("/var/jb/usr/bin/uiopen", X_OK) == 0) {
+            run_tool(@"/var/jb/usr/bin/uiopen", @[@"--bundleid", @"com.yigitzra1n.app"]);
+        } else {
+            dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+            Class wsCls = objc_getClass("LSApplicationWorkspace");
+            if (wsCls) {
+                id ws = ((id (*)(id, SEL))objc_msgSend)(wsCls, sel_registerName("defaultWorkspace"));
+                if (ws) {
+                    ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, sel_registerName("openApplicationWithBundleID:"), @"com.yigitzra1n.app");
+                }
+            }
+        }
+        _exit(0);
+    }
     return 0;
 }
 
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 2) {
-            fprintf(stderr, "Usage: yigitzra1n-helper <status|apply|reset-all|install-tendies|delete-descriptor|reset-posterboard|respring|self-update>\n");
+            fprintf(stderr, "Usage: yigitzra1n-helper <status|apply|reset-all|install-tendies|delete-descriptor|reset-posterboard|respring|self-update|relaunch>\n");
             return 2;
         }
         if (geteuid() != 0) {
@@ -1726,6 +1764,8 @@ int main(int argc, char **argv) {
         } else if ([cmd isEqualToString:@"self-update"] && argc >= 3) {
             NSString *sha = (argc >= 4) ? [NSString stringWithUTF8String:argv[3]] : @"";
             return cmd_self_update([NSString stringWithUTF8String:argv[2]], sha);
+        } else if ([cmd isEqualToString:@"relaunch"]) {
+            return cmd_relaunch();
         }
         print_json(@{@"ok": @NO, @"error": @"Unknown helper command"});
         return 2;

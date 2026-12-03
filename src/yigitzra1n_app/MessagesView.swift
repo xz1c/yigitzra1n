@@ -16,7 +16,7 @@ struct MessagesView: View {
                     HStack {
                         Image(systemName: "person.badge.shield.checkmark")
                             .foregroundColor(YGTheme.secondary)
-                        Text("Anonim Kimlik: \(cid)")
+                        Text("Anonymous ID: \(cid)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(YGTheme.secondary)
                         Spacer()
@@ -47,10 +47,10 @@ struct MessagesView: View {
                                 Image(systemName: "bubble.left.and.bubble.right")
                                     .font(.system(size: 32))
                                     .foregroundColor(YGTheme.secondary)
-                                Text("Henüz mesaj yok")
+                                Text("No messages yet")
                                     .font(.subheadline.weight(.medium))
                                     .foregroundColor(YGTheme.primary)
-                                Text("Hata bildirimi, öneri veya soruyu buradan doğrudan Yiğit'e gönderebilirsin. Cevaplar bu ekranda görünür.")
+                                Text("Send a bug report, feedback, or question directly to Yigit. Replies appear here.")
                                     .font(.caption)
                                     .foregroundColor(YGTheme.secondary)
                                     .multilineTextAlignment(.center)
@@ -79,7 +79,7 @@ struct MessagesView: View {
                                 if let rep = m.reply, !rep.isEmpty {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 4) {
-                                            Text("Yiğit")
+                                            Text("Yigit")
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundColor(YGTheme.accent)
                                             Text(rep)
@@ -116,7 +116,7 @@ struct MessagesView: View {
                     .background(YGTheme.border)
 
                 HStack(spacing: 10) {
-                    TextField("Mesaj yaz...", text: $draft, axis: .vertical)
+                    TextField("Write a message...", text: $draft, axis: .vertical)
                         .lineLimit(1...4)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -146,7 +146,7 @@ struct MessagesView: View {
                 .background(YGTheme.bg)
             }
             .background(YGTheme.bg)
-            .navigationTitle("Mesajlar")
+            .navigationTitle("Messages")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -162,7 +162,7 @@ struct MessagesView: View {
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Kapat") {
+                    Button("Done") {
                         dismissKeyboard()
                     }
                     .foregroundColor(YGTheme.primary)

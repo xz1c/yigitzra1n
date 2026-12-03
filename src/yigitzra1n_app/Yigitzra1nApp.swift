@@ -27,22 +27,22 @@ struct Yigitzra1nApp: App {
             TabView {
                 FeaturesView()
                     .tabItem {
-                        Label("Özellikler", systemImage: "slider.horizontal.3")
+                        Label("Features", systemImage: "slider.horizontal.3")
                     }
 
                 WallpapersView()
                     .tabItem {
-                        Label("Duvar Kağıdı", systemImage: "photo.stack")
+                        Label("Wallpapers", systemImage: "photo.stack")
                     }
 
                 UpdatesView()
                     .tabItem {
-                        Label("Güncelle", systemImage: "arrow.down.circle")
+                        Label("Updates", systemImage: "arrow.down.circle")
                     }
 
                 MessagesView()
                     .tabItem {
-                        Label("Mesajlar", systemImage: "bubble.left.and.bubble.right")
+                        Label("Messages", systemImage: "bubble.left.and.bubble.right")
                     }
             }
             .tint(YGTheme.primary)
@@ -50,10 +50,14 @@ struct Yigitzra1nApp: App {
             .environmentObject(state)
             .onAppear {
                 state.refreshStatus()
+                state.checkForAutoUpdate(force: true)
             }
             .onChange(of: scenePhase) { phase in
-                if phase == .active && state.status == nil && !state.isLoading {
-                    state.refreshStatus()
+                if phase == .active {
+                    if state.status == nil && !state.isLoading {
+                        state.refreshStatus()
+                    }
+                    state.checkForAutoUpdate(force: false)
                 }
             }
         }

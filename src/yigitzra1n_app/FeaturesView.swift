@@ -15,6 +15,7 @@ enum YGTheme {
 struct BrandHeaderView: View {
     let status: DeviceStatus?
     let isLoading: Bool
+    let updateText: String?
     let onRefresh: () -> Void
 
     private static let cachedLogo: UIImage? = {
@@ -51,7 +52,15 @@ struct BrandHeaderView: View {
                 }
             }
 
-            if let st = status {
+            if let upd = updateText {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                    Text(upd)
+                }
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundColor(YGTheme.accent)
+            } else if let st = status {
                 HStack(spacing: 8) {
                     Text("iPhone 6s")
                     Text("·")
@@ -65,13 +74,13 @@ struct BrandHeaderView: View {
                 HStack(spacing: 6) {
                     ProgressView()
                         .scaleEffect(0.75)
-                    Text("Cihaz bilgisi okunuyor...")
+                    Text("Loading device info...")
                 }
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundColor(YGTheme.secondary)
             } else {
                 Button(action: onRefresh) {
-                    Label("Cihaz bilgisi alınamadı — Yenile", systemImage: "arrow.clockwise")
+                    Label("Failed to load device info — Retry", systemImage: "arrow.clockwise")
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundColor(YGTheme.warn)
                 }
@@ -123,270 +132,269 @@ struct FeaturesView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                BrandHeaderView(status: state.status, isLoading: state.isLoading) {
+                BrandHeaderView(status: state.status, isLoading: state.isLoading, updateText: state.updateStatusText) {
                     state.refreshStatus()
                 }
 
                 List {
+                    if let err = state.errorMessage {
+                        Section {
+                            HStack(spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(YGTheme.danger)
+                                Text(err)
+                                    .font(.footnote)
+                                    .foregroundColor(YGTheme.primary)
+                            }
+                            .listRowBackground(YGTheme.card)
+                        }
+                    }
 
-                if let err = state.errorMessage {
+                    if let banner = state.infoBanner {
+                        Section {
+                            HStack(spacing: 10) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundColor(YGTheme.accent)
+                                Text(banner)
+                                    .font(.footnote)
+                                    .foregroundColor(YGTheme.primary)
+                            }
+                            .listRowBackground(YGTheme.card)
+                        }
+                    }
+
                     Section {
-                        HStack(spacing: 10) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(YGTheme.danger)
-                            Text(err)
-                                .font(.footnote)
-                                .foregroundColor(YGTheme.primary)
+                        Toggle(isOn: hasDynamicIsland) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Dynamic Island", systemImage: "capsule.inset.filled")
+                                Text("Dynamic Island and adapted status bar on iPhone 6s")
+                                    .font(.caption2)
+                                    .foregroundColor(YGTheme.secondary)
+                            }
                         }
                         .listRowBackground(YGTheme.card)
-                    }
-                }
 
-                if let banner = state.infoBanner {
+                        if state.tweaks.dynamicIslandSubtype == 2556 || state.tweaks.dynamicIslandSubtype == 2796 {
+                            Picker(selection: $state.tweaks.dynamicIslandSubtype) {
+                                Text("iPhone 14 Pro (2556)").tag(2556)
+                                Text("iPhone 14 Pro Max (2796)").tag(2796)
+                            } label: {
+                                Label("Island Profile", systemImage: "rectangle.compress.vertical")
+                            }
+                            .listRowBackground(YGTheme.card)
+
+                            Toggle(isOn: $state.tweaks.fixDiCorners) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label("Corner Radius Fix", systemImage: "square.on.circle")
+                                    Text("Smooths the idle pill corners into a clean capsule")
+                                        .font(.caption2)
+                                        .foregroundColor(YGTheme.secondary)
+                                }
+                            }
+                            .listRowBackground(YGTheme.card)
+
+                            Toggle(isOn: $state.tweaks.compactDi) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label("Compact Island (iPhone 18 Pro)", systemImage: "capsule.portrait.inset.filled")
+                                    Text("Slimmer and narrower Dynamic Island (96x32 pt)")
+                                        .font(.caption2)
+                                        .foregroundColor(YGTheme.secondary)
+                                }
+                            }
+                            .listRowBackground(YGTheme.card)
+
+                            Toggle(isOn: $state.tweaks.homeSafeArea) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label("Home Screen Top Inset", systemImage: "rectangle.inset.topthird.filled")
+                                    Text("Shifts home screen icons and widgets below the island")
+                                        .font(.caption2)
+                                        .foregroundColor(YGTheme.secondary)
+                                }
+                            }
+                            .listRowBackground(YGTheme.card)
+
+                            Toggle(isOn: $state.tweaks.diInScreenshots) {
+                                Label("Show in Screenshots", systemImage: "camera.viewfinder")
+                            }
+                            .listRowBackground(YGTheme.card)
+
+                            Picker(selection: $state.tweaks.statusBarStyle) {
+                                Text("Classic (iPhone 6s)").tag("")
+                                Text("Dynamic Island (Split)").tag("dynamic_split")
+                            } label: {
+                                Label("Status Bar Style", systemImage: "menubar.rectangle")
+                            }
+                            .listRowBackground(YGTheme.card)
+                        }
+                    } header: {
+                        Text("Dynamic Island")
+                    } footer: {
+                        Text("Turning off Dynamic Island automatically restores the classic iPhone status bar.")
+                    }
+
                     Section {
-                        HStack(spacing: 10) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundColor(YGTheme.accent)
-                            Text(banner)
-                                .font(.footnote)
-                                .foregroundColor(YGTheme.primary)
-                        }
-                        .listRowBackground(YGTheme.card)
-                    }
-                }
-
-                Section {
-                    Toggle(isOn: hasDynamicIsland) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("Dinamik Ada", systemImage: "capsule.inset.filled")
-                            Text("iPhone 6s'te Dinamik Ada ve uyarlanmış durum çubuğu")
-                                .font(.caption2)
-                                .foregroundColor(YGTheme.secondary)
-                        }
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    if state.tweaks.dynamicIslandSubtype == 2556 || state.tweaks.dynamicIslandSubtype == 2796 {
-                        Picker(selection: $state.tweaks.dynamicIslandSubtype) {
-                            Text("iPhone 14 Pro (2556)").tag(2556)
-                            Text("iPhone 14 Pro Max (2796)").tag(2796)
-                        } label: {
-                            Label("Ada Profili", systemImage: "rectangle.compress.vertical")
-                        }
-                        .listRowBackground(YGTheme.card)
-
-                        Toggle(isOn: $state.tweaks.fixDiCorners) {
+                        Toggle(isOn: $state.tweaks.tapToWake) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Label("Ada Köşe Düzeltmesi", systemImage: "square.on.circle")
-                                Text("Boştaki kare kutu görünümünü pürüzsüz oval yapar")
+                                Label("Tap to Wake", systemImage: "hand.tap")
+                                Text("Experimental — iPhone 6s display may not support touch while asleep")
                                     .font(.caption2)
                                     .foregroundColor(YGTheme.secondary)
                             }
                         }
                         .listRowBackground(YGTheme.card)
 
-                        Toggle(isOn: $state.tweaks.compactDi) {
+                        Toggle(isOn: $state.tweaks.alwaysOnDisplay) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Label("Kompakt Ada (iPhone 18 Pro)", systemImage: "capsule.portrait.inset.filled")
-                                Text("Daha ince ve dar Dinamik Ada (96x32 pt)")
+                                Label("Always-On Display (AOD)", systemImage: "moon.stars")
+                                Text("Enables the toggle in Settings > Display & Brightness (higher battery use on LCD)")
                                     .font(.caption2)
                                     .foregroundColor(YGTheme.secondary)
                             }
                         }
                         .listRowBackground(YGTheme.card)
 
-                        Toggle(isOn: $state.tweaks.homeSafeArea) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Label("Ana Ekran Üst Boşluğu", systemImage: "rectangle.inset.topthird.filled")
-                                Text("Ana ekran simge ve widget'larını adanın altına alır")
-                                    .font(.caption2)
-                                    .foregroundColor(YGTheme.secondary)
-                            }
+                        Toggle(isOn: $state.tweaks.stageManager) {
+                            Label("Stage Manager (Experimental)", systemImage: "squares.leading.rectangle")
                         }
                         .listRowBackground(YGTheme.card)
 
-                        Toggle(isOn: $state.tweaks.diInScreenshots) {
-                            Label("Ekran Görüntüsünde Göster", systemImage: "camera.viewfinder")
+                        Toggle(isOn: $state.tweaks.ipadApps) {
+                            Label("iPad Apps Support", systemImage: "ipad")
                         }
                         .listRowBackground(YGTheme.card)
 
-                        Picker(selection: $state.tweaks.statusBarStyle) {
-                            Text("Klasik (iPhone 6s)").tag("")
-                            Text("Dinamik Ada (Split)").tag("dynamic_split")
-                        } label: {
-                            Label("Durum Çubuğu Stili", systemImage: "menubar.rectangle")
+                        Toggle(isOn: $state.tweaks.disableShutter) {
+                            Label("Disable Camera Shutter Sound", systemImage: "speaker.slash")
                         }
                         .listRowBackground(YGTheme.card)
+                    } header: {
+                        Text("Hardware & MobileGestalt")
                     }
-                } header: {
-                    Text("Dinamik Ada")
-                } footer: {
-                    Text("Dinamik Ada kapatıldığında durum çubuğu otomatik olarak normal çerçeveli iPhone stiline döner.")
-                }
 
-                Section {
-                    Toggle(isOn: $state.tweaks.tapToWake) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("Tap to Wake", systemImage: "hand.tap")
-                            Text("Deneysel — iPhone 6s paneli uykuda dokunmayı desteklemeyebilir")
-                                .font(.caption2)
-                                .foregroundColor(YGTheme.secondary)
-                        }
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.alwaysOnDisplay) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("Hep Açık Ekran (AOD)", systemImage: "moon.stars")
-                            Text("Ayarlar > Ekran ve Parlaklık altında açılır (LCD ekranda pil tüketimini artırır)")
-                                .font(.caption2)
-                                .foregroundColor(YGTheme.secondary)
-                        }
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.stageManager) {
-                        Label("Stage Manager (Deneysel)", systemImage: "squares.leading.rectangle")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.ipadApps) {
-                        Label("iPad Uygulamaları Desteği", systemImage: "ipad")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.disableShutter) {
-                        Label("Deklanşör Sesini Kapat", systemImage: "speaker.slash")
-                    }
-                    .listRowBackground(YGTheme.card)
-                } header: {
-                    Text("Donanım ve MobileGestalt")
-                }
-
-                Section {
-                    HStack {
-                        Text("Kilit Alt Metni")
-                            .foregroundColor(YGTheme.secondary)
-                        TextField("Boş (kapalı)", text: $state.tweaks.lockscreenFootnote)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    HStack {
-                        Text("Model Adı")
-                            .foregroundColor(YGTheme.secondary)
-                        TextField(state.tweaks.origModelName, text: $state.tweaks.modelName)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.showBuildNumber) {
-                        Label("Durum Çubuğunda Build No", systemImage: "number")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.disableSecondsHand) {
-                        Label("Saat Saniye İbresini Kapat", systemImage: "clock")
-                    }
-                    .listRowBackground(YGTheme.card)
-                } header: {
-                    Text("Durum Çubuğu ve Kilit Ekranı")
-                }
-
-                Section {
-                    Toggle(isOn: $state.tweaks.dontLockAfterRespring) {
-                        Label("Respring Sonrası Kilitleme", systemImage: "lock.open")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.dontDimOnAc) {
-                        Label("Şarjda Ekranı Karartma", systemImage: "bolt.fill")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.hideLowPowerAlerts) {
-                        Label("Düşük Pil Uyarılarını Gizle", systemImage: "battery.25")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.neverBreadcrumb) {
-                        Label("Geri Dönüş Çubuğunu Gizle", systemImage: "arrow.uturn.backward")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.hideRespringLogo) {
-                        Label("Respring Logosunu Gizle", systemImage: "eye.slash")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.metalHud) {
-                        Label("Metal Performans HUD", systemImage: "gauge.medium")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.visualizeTouches) {
-                        Label("Dokunuşları Görselleştir", systemImage: "dot.circle.and.hand.point.up.left.fill")
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.disableThermalThrottling) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("Termal Kısıtlamayı Kapat", systemImage: "flame.slash")
-                            Text("Isınmada CPU ve parlaklık kısmasını kaldırır (95°C koruması kalır)")
-                                .font(.caption2)
-                                .foregroundColor(YGTheme.secondary)
-                        }
-                    }
-                    .listRowBackground(YGTheme.card)
-
-                    Toggle(isOn: $state.tweaks.disableOta) {
-                        Label("OTA Güncellemelerini Engelle", systemImage: "shield.lefthalf.filled")
-                    }
-                    .listRowBackground(YGTheme.card)
-                } header: {
-                    Text("SpringBoard ve Sistem")
-                }
-
-                Section {
-                    Button {
-                        state.applyChanges(respringAfter: true)
-                    } label: {
+                    Section {
                         HStack {
-                            Spacer()
-                            if state.isApplying {
-                                ProgressView()
-                                    .tint(.black)
-                            } else {
-                                Label(
-                                    state.needsBackboardRestart ? "Uygula ve Ekranı Yenile" : "Uygula ve Respring",
-                                    systemImage: "checkmark.seal.fill"
-                                )
-                                .font(.headline)
-                            }
-                            Spacer()
+                            Text("Lock Screen Footnote")
+                                .foregroundColor(YGTheme.secondary)
+                            TextField("Empty (off)", text: $state.tweaks.lockscreenFootnote)
+                                .multilineTextAlignment(.trailing)
                         }
-                        .padding(.vertical, 6)
-                    }
-                    .disabled(state.isApplying)
-                    .foregroundColor(.black)
-                    .listRowBackground(YGTheme.primary)
+                        .listRowBackground(YGTheme.card)
 
-                    Button {
-                        state.triggerRespring(withBackboard: false)
-                    } label: {
-                        Label("Yalnız Respring", systemImage: "arrow.clockwise")
-                            .foregroundColor(YGTheme.primary)
-                    }
-                    .listRowBackground(YGTheme.card)
+                        HStack {
+                            Text("Model Name")
+                                .foregroundColor(YGTheme.secondary)
+                            TextField(state.tweaks.origModelName, text: $state.tweaks.modelName)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        .listRowBackground(YGTheme.card)
 
-                    Button(role: .destructive) {
-                        showResetAlert = true
-                    } label: {
-                        Label("Tüm Ayarları Orijinale Sıfırla", systemImage: "arrow.counterclockwise")
-                            .foregroundColor(YGTheme.danger)
+                        Toggle(isOn: $state.tweaks.showBuildNumber) {
+                            Label("Show Build Number in Status Bar", systemImage: "number")
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.disableSecondsHand) {
+                            Label("Disable Clock Seconds Hand", systemImage: "clock")
+                        }
+                        .listRowBackground(YGTheme.card)
+                    } header: {
+                        Text("Status Bar & Lock Screen")
                     }
-                    .listRowBackground(YGTheme.card)
-                }
+
+                    Section {
+                        Toggle(isOn: $state.tweaks.dontLockAfterRespring) {
+                            Label("Don't Lock After Respring", systemImage: "lock.open")
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.dontDimOnAc) {
+                            Label("Don't Dim While Charging", systemImage: "bolt.fill")
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.hideLowPowerAlerts) {
+                            Label("Hide Low Battery Alerts", systemImage: "battery.25")
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.neverBreadcrumb) {
+                            Label("Hide Back-to-App Breadcrumb", systemImage: "arrow.uturn.backward")
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.hideRespringLogo) {
+                            Label("Hide Respring Logo", systemImage: "eye.slash")
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.metalHud) {
+                            Label("Metal Performance HUD", systemImage: "gauge.medium")
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.visualizeTouches) {
+                            Label("Visualize Touches", systemImage: "dot.circle.and.hand.point.up.left.fill")
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.disableThermalThrottling) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Disable Thermal Throttling", systemImage: "flame.slash")
+                                Text("Prevents CPU and brightness throttling under load (95°C safety limit kept)")
+                                    .font(.caption2)
+                                    .foregroundColor(YGTheme.secondary)
+                            }
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Toggle(isOn: $state.tweaks.disableOta) {
+                            Label("Block OTA Updates", systemImage: "shield.lefthalf.filled")
+                        }
+                        .listRowBackground(YGTheme.card)
+                    } header: {
+                        Text("SpringBoard & System")
+                    }
+
+                    Section {
+                        Button {
+                            state.applyChanges(respringAfter: true)
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if state.isApplying {
+                                    ProgressView()
+                                        .tint(.black)
+                                } else {
+                                    Label(
+                                        state.needsBackboardRestart ? "Apply & Restart Display" : "Apply & Respring",
+                                        systemImage: "checkmark.seal.fill"
+                                    )
+                                    .font(.headline)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 6)
+                        }
+                        .disabled(state.isApplying)
+                        .foregroundColor(.black)
+                        .listRowBackground(YGTheme.primary)
+
+                        Button {
+                            state.triggerRespring(withBackboard: false)
+                        } label: {
+                            Label("Respring Only", systemImage: "arrow.clockwise")
+                                .foregroundColor(YGTheme.primary)
+                        }
+                        .listRowBackground(YGTheme.card)
+
+                        Button(role: .destructive) {
+                            showResetAlert = true
+                        } label: {
+                            Label("Reset All Tweaks to Default", systemImage: "arrow.counterclockwise")
+                                .foregroundColor(YGTheme.danger)
+                        }
+                        .listRowBackground(YGTheme.card)
+                    }
                 }
                 .scrollContentBackground(.hidden)
                 .scrollDismissesKeyboard(.interactively)
@@ -397,19 +405,19 @@ struct FeaturesView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Kapat") {
+                    Button("Done") {
                         dismissKeyboard()
                     }
                     .foregroundColor(YGTheme.primary)
                 }
             }
-            .alert("Orijinale Sıfırla", isPresented: $showResetAlert) {
-                Button("İptal", role: .cancel) {}
-                Button("Sıfırla ve Yenile", role: .destructive) {
+            .alert("Reset to Defaults", isPresented: $showResetAlert) {
+                Button("Cancel", role: .cancel) {}
+                Button("Reset & Respring", role: .destructive) {
                     state.resetAllAndRespring()
                 }
             } message: {
-                Text("MobileGestalt yedeği geri yüklenecek, tüm özel SpringBoard ve çözünürlük ayarları kaldırılacak.")
+                Text("This restores the original MobileGestalt backup and removes all custom SpringBoard and display tweaks.")
             }
         }
     }

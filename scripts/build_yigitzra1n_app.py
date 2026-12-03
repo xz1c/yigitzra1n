@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 import zlib
 from pathlib import Path
@@ -127,7 +128,7 @@ def find_xcode_toolchain() -> tuple[Path, Path, Path]:
 
 def write_info_plist(app_dir: Path, version: str) -> None:
     info = {
-        "CFBundleDevelopmentRegion": "tr",
+        "CFBundleDevelopmentRegion": "en",
         "CFBundleDisplayName": "yigitzra1n",
         "CFBundleExecutable": "yigitzra1n",
         "CFBundleIdentifier": "com.yigitzra1n.app",
@@ -136,6 +137,7 @@ def write_info_plist(app_dir: Path, version: str) -> None:
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
         "CFBundleVersion": "1",
+        "Yigitzra1nBuildEpoch": int(time.time()),
         "LSRequiresIPhoneOS": True,
         "MinimumOSVersion": "16.0",
         "UIDeviceFamily": [1, 2],

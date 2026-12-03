@@ -9,6 +9,7 @@ final class NetworkService {
 
     func fetchReleases(completion: @escaping (Result<[GitHubRelease], Error>) -> Void) {
         var req = URLRequest(url: releasesURL)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.timeoutInterval = 12
         req.setValue("yigitzra1n-ios-app/\(YIGITZRA1N_APP_VERSION)", forHTTPHeaderField: "User-Agent")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -19,7 +20,7 @@ final class NetworkService {
                 return
             }
             guard let data = data else {
-                completion(.failure(NSError(domain: "net", code: -1, userInfo: [NSLocalizedDescriptionKey: "Boş yanıt"])))
+                completion(.failure(NSError(domain: "net", code: -1, userInfo: [NSLocalizedDescriptionKey: "Empty response"])))
                 return
             }
             do {
@@ -33,10 +34,11 @@ final class NetworkService {
 
     func downloadFile(from urlString: String, completion: @escaping (Result<URL, Error>) -> Void) {
         guard let url = URL(string: urlString) else {
-            completion(.failure(NSError(domain: "net", code: -2, userInfo: [NSLocalizedDescriptionKey: "Geçersiz indirme adresi"])))
+            completion(.failure(NSError(domain: "net", code: -2, userInfo: [NSLocalizedDescriptionKey: "Invalid download URL"])))
             return
         }
         var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.timeoutInterval = 60
         req.setValue("yigitzra1n-ios-app/\(YIGITZRA1N_APP_VERSION)", forHTTPHeaderField: "User-Agent")
 
@@ -46,7 +48,7 @@ final class NetworkService {
                 return
             }
             guard let tmpUrl = tmpUrl else {
-                completion(.failure(NSError(domain: "net", code: -3, userInfo: [NSLocalizedDescriptionKey: "İndirme tamamlanamadı"])))
+                completion(.failure(NSError(domain: "net", code: -3, userInfo: [NSLocalizedDescriptionKey: "Download incomplete"])))
                 return
             }
             let dst = URL(fileURLWithPath: "/tmp/yg_app_update_\(UUID().uuidString).zip")
@@ -74,7 +76,7 @@ final class NetworkService {
             }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200, let data = data else {
-                completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Sunucu hatası (HTTP \(code))"])))
+                completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Server error (HTTP \(code))"])))
                 return
             }
             do {
@@ -110,12 +112,12 @@ final class NetworkService {
             if code == 200 || code == 201 {
                 completion(.success(()))
             } else if code == 429 {
-                completion(.failure(NSError(domain: "net", code: 429, userInfo: [NSLocalizedDescriptionKey: "Çok sık mesaj gönderildi, biraz bekle."])))
+                completion(.failure(NSError(domain: "net", code: 429, userInfo: [NSLocalizedDescriptionKey: "Too many messages sent. Please wait a moment."])))
             } else if code == 409 {
-                completion(.failure(NSError(domain: "net", code: 409, userInfo: [NSLocalizedDescriptionKey: "Aynı mesajı az önce gönderdin."])))
+                completion(.failure(NSError(domain: "net", code: 409, userInfo: [NSLocalizedDescriptionKey: "You just sent the same message."])))
             } else {
                 let detail = data.flatMap { String(data: $0, encoding: .utf8) } ?? "HTTP \(code)"
-                completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Gönderilemedi: \(detail)"])))
+                completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Failed to send: \(detail)"])))
             }
         }.resume()
     }

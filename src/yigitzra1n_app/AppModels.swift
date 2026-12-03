@@ -1,6 +1,7 @@
 import Foundation
 
 let YIGITZRA1N_APP_VERSION: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
+let YIGITZRA1N_BUILD_EPOCH: Double = (Bundle.main.object(forInfoDictionaryKey: "Yigitzra1nBuildEpoch") as? NSNumber)?.doubleValue ?? 0
 
 struct TweaksConfig: Codable, Equatable {
     var dynamicIslandSubtype: Int = 0
@@ -181,14 +182,18 @@ struct HelperResult: Codable {
 }
 
 struct GitHubAsset: Codable {
+    var id: Int?
     var name: String
     var browserDownloadUrl: String
     var size: Int
+    var updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
+        case id
         case name
         case browserDownloadUrl = "browser_download_url"
         case size
+        case updatedAt = "updated_at"
     }
 }
 

@@ -15,18 +15,18 @@ struct UpdatesView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Kurulu Sürüm") {
+                Section("Installed Version") {
                     rowItem("yigitzra1n App", "v\(YIGITZRA1N_APP_VERSION)")
                     if let st = state.status {
-                        rowItem("Sistem", "iOS \(st.iosVersion) (\(st.buildVersion))")
-                        rowItem("Donanım", "\(st.productType) · \(st.board)")
+                        rowItem("System", "iOS \(st.iosVersion) (\(st.buildVersion))")
+                        rowItem("Hardware", "\(st.productType) · \(st.board)")
                     }
                 }
 
                 Section {
                     if let pair = latestAppAsset {
                         Button {
-                            state.performSelfUpdate(asset: pair.asset)
+                            state.performSelfUpdate(release: pair.release, asset: pair.asset, auto: false)
                         } label: {
                             HStack {
                                 Spacer()
@@ -34,7 +34,7 @@ struct UpdatesView: View {
                                     ProgressView()
                                         .tint(.black)
                                 } else {
-                                    Label("Uygulamayı Güncelle (\(pair.release.tagName))", systemImage: "arrow.down.circle.fill")
+                                    Label("Update App (\(pair.release.tagName))", systemImage: "arrow.down.circle.fill")
                                         .font(.headline)
                                 }
                                 Spacer()
@@ -50,7 +50,7 @@ struct UpdatesView: View {
                         state.loadReleases()
                     } label: {
                         HStack {
-                            Label("GitHub Sürümlerini Kontrol Et", systemImage: "arrow.clockwise")
+                            Label("Check GitHub Releases", systemImage: "arrow.clockwise")
                                 .foregroundColor(YGTheme.primary)
                             Spacer()
                             if state.isLoadingReleases {
@@ -61,9 +61,9 @@ struct UpdatesView: View {
                     .disabled(state.isLoadingReleases)
                     .listRowBackground(YGTheme.card)
                 } header: {
-                    Text("Self-Update")
+                    Text("Auto-Update")
                 } footer: {
-                    Text("yigitzra1n GitHub Release paketinde yeni yigitzra1n-app.zip yayınlandığında doğrudan buradan güncellenir.")
+                    Text("yigitzra1n automatically checks for and installs new app updates whenever the app is opened.")
                 }
 
                 if let err = state.releasesError {
@@ -92,9 +92,9 @@ struct UpdatesView: View {
                     }
                 }
 
-                Section("Güncelleme Notları") {
+                Section("Release Notes") {
                     if state.releases.isEmpty && !state.isLoadingReleases {
-                        Text("Sürüm notları henüz yüklenmedi.")
+                        Text("Release notes not loaded yet.")
                             .font(.footnote)
                             .foregroundColor(YGTheme.secondary)
                             .listRowBackground(YGTheme.card)
@@ -127,7 +127,7 @@ struct UpdatesView: View {
             }
             .scrollContentBackground(.hidden)
             .background(YGTheme.bg)
-            .navigationTitle("Güncellemeler")
+            .navigationTitle("Updates")
             .onAppear {
                 if state.releases.isEmpty {
                     state.loadReleases()

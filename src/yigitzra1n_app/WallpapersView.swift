@@ -25,7 +25,7 @@ struct WallpapersView: View {
                                 ProgressView()
                                     .tint(.black)
                             } else {
-                                Label(".tendies Duvar Kağıdı Yükle", systemImage: "square.and.arrow.down.fill")
+                                Label("Install .tendies Wallpaper", systemImage: "square.and.arrow.down.fill")
                                     .font(.headline)
                             }
                             Spacer()
@@ -38,7 +38,7 @@ struct WallpapersView: View {
                 } header: {
                     Text("PosterBoard (iOS 16 · v59)")
                 } footer: {
-                    Text("Dosyalar uygulamasından .tendies veya .zip duvar kağıdı paketi seç. Yüklendikten sonra Kilit Ekranı özelleştirme menüsündeki Koleksiyonlar veya Önerilen Fotoğraflar altında görünür.")
+                    Text("Select a .tendies or .zip wallpaper pack from Files. Installed wallpapers appear under Collections or Featured Photos in Lock Screen customization.")
                 }
 
                 if let fb = feedback {
@@ -55,16 +55,16 @@ struct WallpapersView: View {
                 }
 
                 if let pb = state.status?.posterboard {
-                    Section("Durum") {
-                        rowMetric("PosterBoard Konteyneri", pb.found ? "Bulundu (v59)" : "Bulunamadı")
+                    Section("Status") {
+                        rowMetric("PosterBoard Container", pb.found ? "Found (v59)" : "Not Found")
                         rowMetric("Collections", "\(pb.collectionsCount)")
                         rowMetric("Photos", "\(pb.photosCount)")
                         rowMetric("Mercury", "\(pb.mercuryCount)")
-                        rowMetric("Gallery Cache", "\(pb.galleryCacheFiles) dosya")
+                        rowMetric("Gallery Cache", "\(pb.galleryCacheFiles) files")
                     }
 
                     if !pb.installedDescriptors.isEmpty {
-                        Section("Yüklü Descriptor'lar (\(pb.installedDescriptors.count))") {
+                        Section("Installed Descriptors (\(pb.installedDescriptors.count))") {
                             ForEach(pb.installedDescriptors) { item in
                                 HStack {
                                     VStack(alignment: .leading, spacing: 3) {
@@ -95,11 +95,11 @@ struct WallpapersView: View {
                     }
                 }
 
-                Section("Bakım ve Sıfırlama") {
+                Section("Maintenance & Reset") {
                     Button {
                         runReset(mode: "gallery")
                     } label: {
-                        Label("Galeri Önbelleğini Yenile", systemImage: "arrow.triangle.2.circlepath")
+                        Label("Refresh Gallery Cache", systemImage: "arrow.triangle.2.circlepath")
                             .foregroundColor(YGTheme.primary)
                     }
                     .listRowBackground(YGTheme.card)
@@ -108,7 +108,7 @@ struct WallpapersView: View {
                         pendingResetMode = "collections"
                         showResetConfirm = true
                     } label: {
-                        Label("Koleksiyon Descriptor'larını Temizle", systemImage: "trash")
+                        Label("Clear Collection Descriptors", systemImage: "trash")
                             .foregroundColor(YGTheme.danger)
                     }
                     .listRowBackground(YGTheme.card)
@@ -117,7 +117,7 @@ struct WallpapersView: View {
                         pendingResetMode = "all"
                         showResetConfirm = true
                     } label: {
-                        Label("Tüm Özel Duvar Kağıtlarını Temizle", systemImage: "xmark.bin")
+                        Label("Clear All Custom Wallpapers", systemImage: "xmark.bin")
                             .foregroundColor(YGTheme.danger)
                     }
                     .listRowBackground(YGTheme.card)
@@ -125,7 +125,7 @@ struct WallpapersView: View {
             }
             .scrollContentBackground(.hidden)
             .background(YGTheme.bg)
-            .navigationTitle("Duvar Kağıdı")
+            .navigationTitle("Wallpapers")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -143,27 +143,27 @@ struct WallpapersView: View {
             ) { result in
                 handleFileSelection(result)
             }
-            .alert("Veritabanı İçeren .tendies", isPresented: $showUnsafeAlert) {
-                Button("İptal", role: .cancel) {
+            .alert("Database-Backed .tendies", isPresented: $showUnsafeAlert) {
+                Button("Cancel", role: .cancel) {
                     if let p = pendingUnsafePath { try? FileManager.default.removeItem(atPath: p) }
                     pendingUnsafePath = nil
                 }
-                Button("Yine de Uygula", role: .destructive) {
+                Button("Apply Anyway", role: .destructive) {
                     if let p = pendingUnsafePath {
                         installStagedTendies(path: p, allowUnsafe: true)
                     }
                     pendingUnsafePath = nil
                 }
             } message: {
-                Text("Bu paket tam PosterBoard SQLite veritabanı içeriyor. iOS 16.7.16 ile şema uyumsuzluğu olabilir; devam etmek istiyor musun?")
+                Text("This package includes a full PosterBoard SQLite database. Its schema may be incompatible with iOS 16.7.16. Continue anyway?")
             }
-            .alert("PosterBoard Temizle", isPresented: $showResetConfirm) {
-                Button("İptal", role: .cancel) {}
-                Button("Temizle", role: .destructive) {
+            .alert("Clear PosterBoard", isPresented: $showResetConfirm) {
+                Button("Cancel", role: .cancel) {}
+                Button("Clear", role: .destructive) {
                     runReset(mode: pendingResetMode)
                 }
             } message: {
-                Text("Seçili özel duvar kağıdı descriptor'ları silinecek ve PosterBoard yeniden başlatılacak.")
+                Text("Selected custom wallpaper descriptors will be removed and PosterBoard will be restarted.")
             }
         }
     }
@@ -198,7 +198,7 @@ struct WallpapersView: View {
                 try data.write(to: URL(fileURLWithPath: staged))
                 installStagedTendies(path: staged, allowUnsafe: false)
             } catch {
-                feedback = "Dosya okunamadı: \(error.localizedDescription)"
+                feedback = "Could not read file: \(error.localizedDescription)"
                 isError = true
             }
         }
@@ -221,12 +221,12 @@ struct WallpapersView: View {
                 if res.ok {
                     let cnt = res.installedCount ?? 0
                     self.feedback = cnt > 0
-                        ? "\(cnt) duvar kağıdı yüklendi ve PosterBoard yenilendi."
-                        : "Container uygulandı ve PosterBoard yenilendi."
+                        ? "Installed \(cnt) wallpaper(s) and refreshed PosterBoard."
+                        : "Container applied and PosterBoard refreshed."
                     self.isError = false
                     self.state.refreshStatus()
                 } else {
-                    self.feedback = res.error ?? "Yükleme başarısız"
+                    self.feedback = res.error ?? "Installation failed"
                     self.isError = true
                 }
             }
@@ -240,11 +240,11 @@ struct WallpapersView: View {
             DispatchQueue.main.async {
                 self.isWorking = false
                 if res.ok {
-                    self.feedback = "Descriptor silindi."
+                    self.feedback = "Descriptor deleted."
                     self.isError = false
                     self.state.refreshStatus()
                 } else {
-                    self.feedback = res.error ?? "Silinemedi"
+                    self.feedback = res.error ?? "Failed to delete"
                     self.isError = true
                 }
             }
@@ -258,11 +258,11 @@ struct WallpapersView: View {
             DispatchQueue.main.async {
                 self.isWorking = false
                 if res.ok {
-                    self.feedback = "PosterBoard yenilendi."
+                    self.feedback = "PosterBoard refreshed."
                     self.isError = false
                     self.state.refreshStatus()
                 } else {
-                    self.feedback = res.error ?? "İşlem başarısız"
+                    self.feedback = res.error ?? "Operation failed"
                     self.isError = true
                 }
             }
