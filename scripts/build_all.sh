@@ -195,29 +195,37 @@ CURRENT_STEP="17/17 yigitzra1n.app"
 echo "[17/17] Preparing yigitzra1n.app (on-device settings, wallpapers & updates app)..."
 if python3 "$ROOT_DIR/scripts/build_yigitzra1n_app.py" --root "$ROOT_DIR" --out-app "$BUILD_DIR/yigitzra1n.app" --zip-out "$BUILD_DIR/yigitzra1n-app.zip" >/dev/null 2>&1; then
   echo "[+] Built yigitzra1n.app from source with Xcode iPhoneOS SDK"
-elif [[ -f "$BUILD_DIR/yigitzra1n.app/yigitzra1n" && -f "$BUILD_DIR/yigitzra1n.app/yigitzra1n-helper" ]]; then
-  echo "[=] Reusing existing prebuilt yigitzra1n.app in $BUILD_DIR/yigitzra1n.app"
 else
-  echo "[*] Full Xcode not found; attempting to fetch prebuilt yigitzra1n-app.zip from GitHub Releases..."
-  python3 - "$BUILD_DIR" <<'PY' || echo "[!] Warning: could not fetch prebuilt yigitzra1n-app.zip (continuing without yigitzra1n.app)"
+  echo "[*] Full Xcode not found; checking GitHub Releases for latest prebuilt yigitzra1n-app.zip..."
+  python3 - "$BUILD_DIR" <<'PY' || echo "[!] Warning: could not fetch prebuilt yigitzra1n-app.zip (continuing with existing/none)"
 import json, pathlib, shutil, tempfile, urllib.request, zipfile, sys
 build_dir = pathlib.Path(sys.argv[1])
+dst = build_dir / "yigitzra1n.app"
+stamp_file = build_dir / ".yigitzra1n_app_release_stamp"
 req = urllib.request.Request(
-    "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/releases",
-    headers={"User-Agent": "yigitzra1n-builder"},
+    "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/releases?per_page=10",
+    headers={"User-Agent": "yigitzra1n-builder", "Accept": "application/vnd.github+json"},
 )
 with urllib.request.urlopen(req, timeout=15) as r:
     rels = json.loads(r.read().decode("utf-8"))
 dl_url = ""
+remote_stamp = ""
+remote_tag = ""
 for rel in rels:
     for a in rel.get("assets", []):
         if a.get("name") == "yigitzra1n-app.zip":
             dl_url = a.get("browser_download_url", "")
+            remote_tag = rel.get("tag_name", "")
+            remote_stamp = f"{remote_tag}|{a.get('id', 0)}|{a.get('updated_at', '')}|{a.get('size', 0)}"
             break
     if dl_url:
         break
 if not dl_url:
     raise SystemExit(1)
+local_stamp = stamp_file.read_text(encoding="utf-8").strip() if stamp_file.is_file() else ""
+if (dst / "yigitzra1n").is_file() and (dst / "yigitzra1n-helper").is_file() and local_stamp == remote_stamp:
+    print(f"[=] Reusing up-to-date prebuilt yigitzra1n.app ({remote_tag})")
+    raise SystemExit(0)
 zp = build_dir / "yigitzra1n-app.zip"
 with urllib.request.urlopen(urllib.request.Request(dl_url, headers={"User-Agent": "yigitzra1n-builder"}), timeout=30) as r:
     zp.write_bytes(r.read())
@@ -227,11 +235,11 @@ with tempfile.TemporaryDirectory() as td:
     src = pathlib.Path(td) / "yigitzra1n.app"
     if not (src / "yigitzra1n").is_file():
         raise SystemExit(1)
-    dst = build_dir / "yigitzra1n.app"
     if dst.exists():
         shutil.rmtree(dst)
     shutil.copytree(src, dst)
-print(f"[+] Fetched prebuilt yigitzra1n.app -> {dst}")
+stamp_file.write_text(remote_stamp + "\n", encoding="utf-8")
+print(f"[+] Fetched prebuilt yigitzra1n.app ({remote_tag}) -> {dst}")
 PY
 fi
 

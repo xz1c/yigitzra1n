@@ -122,6 +122,12 @@ LATE_KERNEL_PATCHES = [
         "b5260094",
         "AppleARMPMU Site4: handleUpdateRegistry use externalConnected() instead of adapterInfo() (unblock _smoothSOC rise)",
     ),
+    (
+        0x15EADBC,
+        "080040f908b140f9e10314aa00013fd68000003460acfff0001c3691bd260094",
+        "000100b4080040f908b140f9e10314aa00013fd61f2003d51f2003d51f2003d5",
+        "AppleARMPMU Site5: storePosmState NULL _pmuService panic guard",
+    ),
 ]
 
 MULTITOUCH_N71_XML = (

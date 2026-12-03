@@ -18,6 +18,7 @@ from patch_thermal_plist import patch_thermal_bytes
 
 WIFI_ORIG_CBZ = (0x1DB1C94, bytes.fromhex("800000b4"))
 WIFI_ORIG_LDR = (0x1DB1D98, bytes.fromhex("680240f9084140f9"))
+POSM_NULL_GUARD = (0x15EADBC, bytes.fromhex("000100b4"))
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -37,6 +38,10 @@ def verify_v22_kernel_im4p(path: Path) -> tuple[bytes, str]:
         got = dec[off : off + len(exp)]
         if got != exp:
             raise RuntimeError(f"Kernelcache still has legacy no-PMU Wi-Fi patch at 0x{off:x}: {got.hex()}")
+    posm_off, posm_exp = POSM_NULL_GUARD
+    posm_got = dec[posm_off : posm_off + len(posm_exp)]
+    if posm_got != posm_exp:
+        raise RuntimeError(f"Kernelcache missing AppleARMPMU storePosmState NULL guard at 0x{posm_off:x}: {posm_got.hex()}")
     return raw, sha256_bytes(dec)
 
 def verify_v22_dt_im4p(path: Path) -> tuple[bytes, str]:

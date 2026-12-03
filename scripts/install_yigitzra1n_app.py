@@ -45,54 +45,85 @@ def derive_mac_client_id() -> str:
         200_000,
     ).hex()[:16]
 
+def fetch_latest_release_app(app_dir: Path, stamp_file: Path) -> bool:
+    req = urllib.request.Request(
+        "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/releases?per_page=10",
+        headers={"User-Agent": "yigitzra1n-installer", "Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        rels = json.loads(resp.read().decode("utf-8"))
+    dl_url = ""
+    remote_stamp = ""
+    remote_tag = ""
+    for rel in rels:
+        for a in rel.get("assets", []):
+            if a.get("name") == "yigitzra1n-app.zip":
+                dl_url = a.get("browser_download_url", "")
+                remote_tag = rel.get("tag_name", "")
+                remote_stamp = f"{remote_tag}|{a.get('id', 0)}|{a.get('updated_at', '')}|{a.get('size', 0)}"
+                break
+        if dl_url:
+            break
+    if not dl_url:
+        return False
+    local_stamp = stamp_file.read_text(encoding="utf-8").strip() if stamp_file.is_file() else ""
+    if (app_dir / "yigitzra1n").is_file() and local_stamp == remote_stamp:
+        print(f"[=] Local prebuilt yigitzra1n.app is already up to date ({remote_tag}).")
+        return True
+    print(f"[*] Downloading prebuilt yigitzra1n-app.zip ({remote_tag}) from GitHub Releases...")
+    with tempfile.TemporaryDirectory() as td:
+        zp = Path(td) / "yigitzra1n-app.zip"
+        with urllib.request.urlopen(
+            urllib.request.Request(dl_url, headers={"User-Agent": "yigitzra1n-installer"}),
+            timeout=30,
+        ) as resp:
+            zp.write_bytes(resp.read())
+        with zipfile.ZipFile(zp, "r") as zf:
+            zf.extractall(td)
+        src = Path(td) / "yigitzra1n.app"
+        if not (src / "yigitzra1n").is_file():
+            raise RuntimeError("Downloaded yigitzra1n-app.zip is invalid.")
+        if app_dir.exists():
+            shutil.rmtree(app_dir)
+        shutil.copytree(src, app_dir)
+    stamp_file.parent.mkdir(parents=True, exist_ok=True)
+    stamp_file.write_text(remote_stamp + "\n", encoding="utf-8")
+    print(f"[+] Updated local yigitzra1n.app ({remote_tag})")
+    return True
+
+def needs_rebuild(binary: Path, sources: list[Path]) -> bool:
+    if not binary.is_file():
+        return True
+    bt = binary.stat().st_mtime
+    return any(s.is_file() and s.stat().st_mtime > bt for s in sources)
+
 def ensure_local_artifacts(root: Path) -> tuple[Path, Path, Path]:
     app_dir = root / "build/yigitzra1n.app"
+    stamp_file = root / "build/.yigitzra1n_app_release_stamp"
     sb_dylib = root / "build/bin/libyigitzra1n_sb.dylib"
     launcher = root / "build/bin/ios16_sshd_launcher"
 
-    if not (app_dir / "yigitzra1n").is_file() or not sb_dylib.is_file() or not launcher.is_file():
-        print("[*] Building yigitzra1n.app, libyigitzra1n_sb.dylib & ios16_sshd_launcher...")
-        r = subprocess.run(
-            [sys.executable, str(root / "scripts/build_yigitzra1n_app.py"), "--root", str(root)],
-            capture_output=True,
-            text=True,
-        )
-        if r.returncode != 0:
-            if not (app_dir / "yigitzra1n").is_file():
-                print("[*] Full Xcode not found; fetching prebuilt yigitzra1n-app.zip from GitHub Releases...")
-                req = urllib.request.Request(
-                    "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/releases",
-                    headers={"User-Agent": "yigitzra1n-installer"},
-                )
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    rels = json.loads(resp.read().decode("utf-8"))
-                dl_url = ""
-                for rel in rels:
-                    for a in rel.get("assets", []):
-                        if a.get("name") == "yigitzra1n-app.zip":
-                            dl_url = a.get("browser_download_url", "")
-                            break
-                    if dl_url:
-                        break
-                if not dl_url:
-                    raise RuntimeError("Could not build yigitzra1n.app and no prebuilt release asset was found.")
-                with tempfile.TemporaryDirectory() as td:
-                    zp = Path(td) / "yigitzra1n-app.zip"
-                    with urllib.request.urlopen(
-                        urllib.request.Request(dl_url, headers={"User-Agent": "yigitzra1n-installer"}),
-                        timeout=30,
-                    ) as resp:
-                        zp.write_bytes(resp.read())
-                    with zipfile.ZipFile(zp, "r") as zf:
-                        zf.extractall(td)
-                    src = Path(td) / "yigitzra1n.app"
-                    if not (src / "yigitzra1n").is_file():
-                        raise RuntimeError("Downloaded yigitzra1n-app.zip is invalid.")
-                    if app_dir.exists():
-                        shutil.rmtree(app_dir)
-                    shutil.copytree(src, app_dir)
-            if not sb_dylib.is_file() or not launcher.is_file():
-                subprocess.run(["bash", str(root / "scripts/build_all.sh")], check=True)
+    print("[*] Checking & building yigitzra1n.app, libyigitzra1n_sb.dylib & ios16_sshd_launcher...")
+    r = subprocess.run(
+        [sys.executable, str(root / "scripts/build_yigitzra1n_app.py"), "--root", str(root)],
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode != 0:
+        try:
+            fetched = fetch_latest_release_app(app_dir, stamp_file)
+        except Exception as exc:
+            if (app_dir / "yigitzra1n").is_file():
+                print(f"[!] Could not check GitHub Releases ({exc}); reusing cached yigitzra1n.app.")
+                fetched = True
+            else:
+                raise
+        if not fetched and not (app_dir / "yigitzra1n").is_file():
+            raise RuntimeError("Could not build yigitzra1n.app and no prebuilt release asset was found.")
+        if needs_rebuild(sb_dylib, [root / "src/libyigitzra1n_sb.m"]) or needs_rebuild(
+            launcher, [root / "src/ios16_sshd_launcher.c"]
+        ):
+            subprocess.run(["bash", str(root / "scripts/build_all.sh")], check=True)
 
     return app_dir, sb_dylib, launcher
 
