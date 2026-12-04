@@ -59,16 +59,16 @@ brew install hudochenkov/sshpass/sshpass
 ```
 - **Desktop GUI (macOS):** Open **`yigitzra1n.app`** (after `xattr -dr com.apple.quarantine .`). On first launch it installs itself into `~/Library/Application Support/yigitzra1n` and creates a shortcut at `/Applications/yigitzra1n.app`.
 
-**Linux (`x86_64`, Ubuntu/Debian):**
+**Linux (`x86_64`, Ubuntu/Debian/Mint):**
 ```bash
 git clone https://github.com/yigitocak0-sys/yigitzra1n.git
 cd yigitzra1n
 sudo apt update && sudo apt install -y \
   curl tar unzip binutils python3 python3-venv clang lld llvm zstd \
   libimobiledevice-utils libusbmuxd-tools usbmuxd libirecovery-1.0-dev \
-  irecovery sshpass p7zip-full hfsprogs libusb-1.0-0-dev libssl-dev \
-  zlib1g-dev libblocksruntime0 libdispatch0 libjson-c5 libplist-2.0-4 \
-  libwebkit2gtk-4.1-0 zenity
+  irecovery sshpass hfsprogs libusb-1.0-0-dev libssl-dev \
+  zlib1g-dev libjson-c5 libplist-2.0-4 libwebkit2gtk-4.1-0 zenity
+sudo apt install -y 7zip || sudo apt install -y p7zip-full
 ./yigitzra1n.sh doctor
 ```
 - **Desktop GUI (Linux):** Run **`./yigitzra1n-gui`**. On first launch it installs itself into `~/.local/share/yigitzra1n` and registers an application menu entry (`yigitzra1n`).
@@ -241,16 +241,16 @@ brew install hudochenkov/sshpass/sshpass
 ```
 - **Masaüstü GUI (macOS):** `xattr -dr com.apple.quarantine .` sonrası **`yigitzra1n.app`** uygulamasına çift tıklayın. İlk açılışta kendini `~/Library/Application Support/yigitzra1n` içine kurar ve `/Applications/yigitzra1n.app` kısayolunu ekler.
 
-**Linux (`x86_64`, Ubuntu/Debian):**
+**Linux (`x86_64`, Ubuntu/Debian/Mint):**
 ```bash
 git clone https://github.com/yigitocak0-sys/yigitzra1n.git
 cd yigitzra1n
 sudo apt update && sudo apt install -y \
   curl tar unzip binutils python3 python3-venv clang lld llvm zstd \
   libimobiledevice-utils libusbmuxd-tools usbmuxd libirecovery-1.0-dev \
-  irecovery sshpass p7zip-full hfsprogs libusb-1.0-0-dev libssl-dev \
-  zlib1g-dev libblocksruntime0 libdispatch0 libjson-c5 libplist-2.0-4 \
-  libwebkit2gtk-4.1-0 zenity
+  irecovery sshpass hfsprogs libusb-1.0-0-dev libssl-dev \
+  zlib1g-dev libjson-c5 libplist-2.0-4 libwebkit2gtk-4.1-0 zenity
+sudo apt install -y 7zip || sudo apt install -y p7zip-full
 ./yigitzra1n.sh doctor
 ```
 - **Masaüstü GUI (Linux):** **`./yigitzra1n-gui`** dosyasını çalıştırın. İlk açılışta kendini `~/.local/share/yigitzra1n` içine kurar ve uygulama menüsüne (`yigitzra1n`) ekler.

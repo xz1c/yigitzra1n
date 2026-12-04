@@ -14,8 +14,13 @@ if [[ "$HOST_OS" == "Linux" && -d "$ROOT_DIR/tools/host_bin/linux-$HOST_ARCH" ]]
 elif [[ "$HOST_OS" == "Linux" && -d "$ROOT_DIR/tools/host_bin/linux-x86_64" ]]; then
   HOST_TOOL_DIR="$ROOT_DIR/tools/host_bin/linux-x86_64"
 fi
-if [[ "$HOST_OS" == "Linux" && -d "$HOST_TOOL_DIR" && ":$PATH:" != *":$HOST_TOOL_DIR:"* ]]; then
-  export PATH="$HOST_TOOL_DIR:$PATH"
+if [[ "$HOST_OS" == "Linux" && -d "$HOST_TOOL_DIR" ]]; then
+  if [[ ":$PATH:" != *":$HOST_TOOL_DIR:"* ]]; then
+    export PATH="$HOST_TOOL_DIR:$PATH"
+  fi
+  if [[ ":${LD_LIBRARY_PATH:-}:" != *":$HOST_TOOL_DIR:"* ]]; then
+    export LD_LIBRARY_PATH="$HOST_TOOL_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  fi
 fi
 mkdir -p "$BUILD_DIR/.tmp" "$BIN_DIR"
 
@@ -135,7 +140,11 @@ else
       -o "$BIN_DIR/hw_init_probe.bin"
   else
     APPLE_LD="$(command -v arm64-apple-darwin-ld 2>/dev/null || printf '%s' "$HOST_TOOL_DIR/arm64-apple-darwin-ld")"
-    run_logged "$LINENO" clang -target arm64-apple-darwin -fuse-ld="$APPLE_LD" -Os -mkernel -ffreestanding -fno-stack-protector \
+    APPLE_LD_FLAG="-fuse-ld=$APPLE_LD"
+    if clang --help 2>/dev/null | grep -q -- '--ld-path'; then
+      APPLE_LD_FLAG="--ld-path=$APPLE_LD"
+    fi
+    run_logged "$LINENO" clang -target arm64-apple-darwin "$APPLE_LD_FLAG" -Os -mkernel -ffreestanding -fno-stack-protector \
       -Wall -Wextra -Wl,-kext -Wl,-undefined,dynamic_lookup -nostdlib \
       "$ROOT_DIR/src/hw_init_probe.c" \
       -o "$BIN_DIR/hw_init_probe.bin"

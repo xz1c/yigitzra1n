@@ -7,7 +7,17 @@ HOST_OS="$(uname -s)"
 HOST_ARCH="$(uname -m)"
 
 if [[ "$HOST_OS" == "Linux" ]]; then
-  for _p in "$ROOT_DIR/tools/host_bin/linux-$HOST_ARCH" "$ROOT_DIR/tools/host_bin/linux-x86_64" "/usr/local/bin" "/usr/sbin" "/sbin"; do
+  for _p in "$ROOT_DIR/tools/host_bin/linux-$HOST_ARCH" "$ROOT_DIR/tools/host_bin/linux-x86_64"; do
+    if [[ -d "$_p" ]]; then
+      if [[ ":$PATH:" != *":$_p:"* ]]; then
+        export PATH="$_p:$PATH"
+      fi
+      if [[ ":${LD_LIBRARY_PATH:-}:" != *":$_p:"* ]]; then
+        export LD_LIBRARY_PATH="$_p${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+      fi
+    fi
+  done
+  for _p in "/usr/local/bin" "/usr/sbin" "/sbin"; do
     if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then
       export PATH="$_p:$PATH"
     fi
@@ -100,10 +110,24 @@ check_linux_cli_tools() {
   if ! _find_libusb_linux; then
     missing+=("libusb-1.0")
   fi
+
+  if command -v ldd >/dev/null 2>&1; then
+    local tool_path missing_libs=""
+    for tool in arm64-apple-darwin-ld ldid apfs-tool dmg img4; do
+      tool_path="$(command -v "$tool" 2>/dev/null || true)"
+      [[ -n "$tool_path" && -x "$tool_path" ]] || continue
+      if ldd "$tool_path" 2>/dev/null | grep -q "not found"; then
+        missing_libs="$(ldd "$tool_path" 2>/dev/null | awk '/not found/ {print $1}' | paste -sd, -)"
+        missing+=("${tool}[missing:${missing_libs}]")
+      fi
+    done
+  fi
+
   if (( ${#missing[@]} > 0 )); then
     echo "[ERROR] Missing Linux dependencies: ${missing[*]}" >&2
-    echo "        Install Ubuntu/Debian packages:" >&2
-    echo "          sudo apt update && sudo apt install -y curl tar unzip binutils python3 python3-venv clang lld llvm zstd libimobiledevice-utils libusbmuxd-tools usbmuxd libirecovery-1.0-dev irecovery sshpass p7zip-full hfsprogs libusb-1.0-0-dev libssl-dev zlib1g-dev libblocksruntime0 libdispatch0 libjson-c5 libplist-2.0-4" >&2
+    echo "        Install Ubuntu/Debian/Mint packages:" >&2
+    echo "          sudo apt update && sudo apt install -y curl tar unzip binutils python3 python3-venv clang lld llvm zstd libimobiledevice-utils libusbmuxd-tools usbmuxd libirecovery-1.0-dev irecovery sshpass hfsprogs libusb-1.0-0-dev libssl-dev zlib1g-dev libjson-c5 libplist-2.0-4 libwebkit2gtk-4.1-0 zenity" >&2
+    echo "          sudo apt install -y 7zip || sudo apt install -y p7zip-full" >&2
     if declare -F telemetry_send >/dev/null 2>&1; then
       telemetry_send "install_fail" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-ENV_CHECK}" "00_check_env.sh" "$LINENO" 1 "missing_linux_tools" "Missing Linux tools: ${missing[*]}"
       telemetry_mark_reported
@@ -227,7 +251,10 @@ check_cli_tools() {
 ensure_python_venv() {
   if [[ ! -x "$VENV_DIR/bin/python3" ]]; then
     echo "[*] Creating Python virtual environment at $VENV_DIR..."
-    python3 -m venv "$VENV_DIR"
+    if ! python3 -m venv "$VENV_DIR" 2>/dev/null; then
+      rm -rf "$VENV_DIR" 2>/dev/null || true
+      python3 -m venv --copies "$VENV_DIR"
+    fi
   fi
   if ! "$VENV_DIR/bin/python3" -c "import pyimg4, capstone, remotezip" >/dev/null 2>&1; then
     echo "[*] Installing required Python packages (pyimg4, capstone, remotezip)..."

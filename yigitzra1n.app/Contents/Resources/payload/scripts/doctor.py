@@ -169,9 +169,20 @@ def main() -> int:
             p_fail("Missing libusb-1.0.dylib (brew install libusb)")
     else:
         print("\n[2] Linux Compiler, Mach-O Cross-Toolchain & APFS/DMG Tools")
+        ld_env = os.environ.copy()
+        ld_env["LD_LIBRARY_PATH"] = f"{linux_tool_dir}:{ld_env.get('LD_LIBRARY_PATH', '')}".rstrip(":")
         for tool in ("clang", "cc", "ld.lld", "llvm-otool", "ar", "arm64-apple-darwin-ld", "ldid", "apfs-tool", "dmg", "img4", "fsck.hfsplus", "curl", "tar", "unzip", "python3"):
             path = which_bin(tool, extra_tool_dirs)
             if path:
+                if tool in ("arm64-apple-darwin-ld", "ldid", "apfs-tool", "dmg", "img4"):
+                    try:
+                        r_ldd = subprocess.run(["ldd", path], capture_output=True, text=True, timeout=3.0, env=ld_env)
+                        missing_so = [ln.split()[0] for ln in r_ldd.stdout.splitlines() if "not found" in ln]
+                    except Exception:
+                        missing_so = []
+                    if missing_so:
+                        p_fail(f"{tool}: {path} (missing shared libs: {', '.join(missing_so)})")
+                        continue
                 p_ok(f"{tool}: {path}")
             else:
                 p_fail(f"Missing Linux toolchain binary: {tool}")
@@ -179,7 +190,7 @@ def main() -> int:
         if path_7z:
             p_ok(f"7z: {path_7z}")
         else:
-            p_fail("Missing 7z/7zz (sudo apt install p7zip-full)")
+            p_fail("Missing 7z/7zz (sudo apt install 7zip || sudo apt install p7zip-full)")
 
         print("\n[3] Linux USB/SSH & iOS SDK Dependencies")
         for tool in ("zstd", "iproxy", "idevice_id", "ideviceinfo", "irecovery", "sshpass"):
