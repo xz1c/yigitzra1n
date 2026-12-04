@@ -69,7 +69,7 @@ static NSString *prepareWorkspaceAndInstall(void) {
         if (![[resolvedBundle stringByResolvingSymlinksInPath] isEqualToString:[installedApp stringByResolvingSymlinksInPath]]) {
             NSTask *cpApp = [[NSTask alloc] init];
             cpApp.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ditto"];
-            cpApp.arguments = @[resolvedBundle, installedApp];
+            cpApp.arguments = @[@"--norsrc", resolvedBundle, installedApp];
             @try {
                 [cpApp launchAndReturnError:nil];
                 [cpApp waitUntilExit];

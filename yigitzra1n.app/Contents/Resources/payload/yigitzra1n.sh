@@ -76,6 +76,189 @@ EOF
       echo "[+] Global 'yigitzra1n' command installed ($global_bin). Run: source ${rc_hint}"
     fi
   fi
+
+  ensure_desktop_gui_installed
+}
+
+ensure_desktop_gui_installed() {
+  [[ "${YIGITZRA1N_NO_GUI_INSTALL:-0}" == "1" ]] && return 0
+  case "$ROOT_DIR" in
+    /tmp/*|/private/tmp/*|/var/folders/*) return 0 ;;
+  esac
+
+  local cur_ver="3.0"
+  [[ -f "$ROOT_DIR/VERSION" ]] && cur_ver="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION" 2>/dev/null || echo 3.0)"
+
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    local src_app="$ROOT_DIR/yigitzra1n.app"
+    [[ -x "$src_app/Contents/MacOS/yigitzra1n" ]] || return 0
+
+    local app_sup="$HOME/Library/Application Support/yigitzra1n"
+    local dst_app="$app_sup/yigitzra1n.app"
+    local sig_file="$app_sup/.gui_app_sig"
+    local bin_sz=""
+    bin_sz="$(stat -f '%z:%m' "$src_app/Contents/MacOS/yigitzra1n" "$ROOT_DIR/yigitzra1n.sh" "$ROOT_DIR/gui/ui/app.js" 2>/dev/null | tr '\n' '|' || echo 0)"
+    local want_sig="${cur_ver}:${bin_sz}"
+    local have_sig=""
+    [[ -f "$sig_file" ]] && have_sig="$(cat "$sig_file" 2>/dev/null || true)"
+
+    if [[ "$ROOT_DIR" != "$app_sup" ]]; then
+      mkdir -p "$app_sup/ipsw" "$app_sup/build/engine/block/archive" "$app_sup/build/engine/image4" 2>/dev/null || return 0
+      if [[ ! -x "$dst_app/Contents/MacOS/yigitzra1n" || "$have_sig" != "$want_sig" ]]; then
+        local it=""
+        for it in yigitzra1n.sh VERSION LICENSE README.md config entitlements scripts src tools gui; do
+          [[ -e "$ROOT_DIR/$it" ]] && ditto --norsrc "$ROOT_DIR/$it" "$app_sup/$it" 2>/dev/null || true
+        done
+        rm -rf "$dst_app" 2>/dev/null || true
+        ditto --norsrc "$src_app" "$dst_app" 2>/dev/null || return 0
+        xattr -dr com.apple.quarantine "$dst_app" 2>/dev/null || true
+        printf '%s\n' "$want_sig" > "$sig_file" 2>/dev/null || true
+        if [[ "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
+          echo "[+] Desktop app updated in $dst_app"
+        fi
+      fi
+      local f=""
+      for f in "$ROOT_DIR/ipsw"/*.ipsw; do
+        [[ -e "$f" ]] || continue
+        local bn=""
+        bn="$(basename "$f")"
+        [[ -e "$app_sup/ipsw/$bn" ]] || ln -sf "$f" "$app_sup/ipsw/$bn" 2>/dev/null || true
+      done
+      for f in "$ROOT_DIR/build/engine/block"/*.bin; do
+        [[ -f "$f" ]] || continue
+        local bn=""
+        bn="$(basename "$f")"
+        [[ -f "$app_sup/build/engine/block/$bn" ]] || cp -n "$f" "$app_sup/build/engine/block/$bn" 2>/dev/null || true
+      done
+      for f in "$ROOT_DIR/build/engine/block/archive"/*; do
+        [[ -f "$f" ]] || continue
+        local bn=""
+        bn="$(basename "$f")"
+        [[ -f "$app_sup/build/engine/block/archive/$bn" ]] || cp -n "$f" "$app_sup/build/engine/block/archive/$bn" 2>/dev/null || true
+      done
+      for f in "$ROOT_DIR/build/engine/image4"/*; do
+        [[ -f "$f" ]] || continue
+        local bn=""
+        bn="$(basename "$f")"
+        [[ -f "$app_sup/build/engine/image4/$bn" ]] || cp -n "$f" "$app_sup/build/engine/image4/$bn" 2>/dev/null || true
+      done
+    else
+      xattr -dr com.apple.quarantine "$dst_app" 2>/dev/null || true
+      printf '%s\n' "$want_sig" > "$sig_file" 2>/dev/null || true
+    fi
+
+    local linked_path=""
+    local link_target=""
+    local primary_apps="${YIGITZRA1N_APPS_DIR:-/Applications}"
+    for link_target in "$primary_apps/yigitzra1n.app" "$HOME/Applications/yigitzra1n.app"; do
+      local parent_d=""
+      parent_d="$(dirname "$link_target")"
+      mkdir -p "$parent_d" 2>/dev/null || true
+      [[ -w "$parent_d" ]] || continue
+      if [[ -L "$link_target" ]]; then
+        local cur_dest=""
+        cur_dest="$(readlink "$link_target" 2>/dev/null || true)"
+        if [[ "$cur_dest" == "$dst_app" ]]; then
+          linked_path="$link_target"
+          break
+        fi
+        rm -f "$link_target" 2>/dev/null || true
+      elif [[ -e "$link_target" ]]; then
+        linked_path="$link_target"
+        break
+      fi
+      if ln -s "$dst_app" "$link_target" 2>/dev/null; then
+        linked_path="$link_target"
+        if [[ "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
+          echo "[+] Desktop app installed: $link_target"
+        fi
+        break
+      fi
+    done
+    return 0
+  fi
+
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    local src_bin="$ROOT_DIR/yigitzra1n-gui"
+    [[ -f "$src_bin" ]] || return 0
+    chmod +x "$src_bin" 2>/dev/null || true
+
+    local share_dir="$HOME/.local/share/yigitzra1n"
+    local dst_bin="$share_dir/yigitzra1n-gui"
+    local sig_file="$share_dir/.gui_app_sig"
+    local bin_sz=""
+    bin_sz="$(stat -c '%s:%Y' "$src_bin" "$ROOT_DIR/yigitzra1n.sh" "$ROOT_DIR/gui/ui/app.js" 2>/dev/null | tr '\n' '|' || echo 0)"
+    local want_sig="${cur_ver}:${bin_sz}"
+    local have_sig=""
+    [[ -f "$sig_file" ]] && have_sig="$(cat "$sig_file" 2>/dev/null || true)"
+
+    if [[ "$ROOT_DIR" != "$share_dir" ]]; then
+      mkdir -p "$share_dir/ipsw" "$share_dir/build/engine/block/archive" "$share_dir/build/engine/image4" 2>/dev/null || return 0
+      if [[ ! -x "$dst_bin" || "$have_sig" != "$want_sig" ]]; then
+        local it=""
+        for it in yigitzra1n.sh VERSION LICENSE README.md config entitlements scripts src tools gui yigitzra1n-gui; do
+          [[ -e "$ROOT_DIR/$it" ]] && cp -a "$ROOT_DIR/$it" "$share_dir/" 2>/dev/null || true
+        done
+        chmod +x "$dst_bin" "$share_dir/yigitzra1n.sh" 2>/dev/null || true
+        printf '%s\n' "$want_sig" > "$sig_file" 2>/dev/null || true
+        if [[ "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
+          echo "[+] Desktop app updated in $dst_bin"
+        fi
+      fi
+      local f=""
+      for f in "$ROOT_DIR/ipsw"/*.ipsw; do
+        [[ -e "$f" ]] || continue
+        local bn=""
+        bn="$(basename "$f")"
+        [[ -e "$share_dir/ipsw/$bn" ]] || ln -sf "$f" "$share_dir/ipsw/$bn" 2>/dev/null || true
+      done
+      for f in "$ROOT_DIR/build/engine/block"/*.bin; do
+        [[ -f "$f" ]] || continue
+        local bn=""
+        bn="$(basename "$f")"
+        [[ -f "$share_dir/build/engine/block/$bn" ]] || cp -n "$f" "$share_dir/build/engine/block/$bn" 2>/dev/null || true
+      done
+      for f in "$ROOT_DIR/build/engine/block/archive"/*; do
+        [[ -f "$f" ]] || continue
+        local bn=""
+        bn="$(basename "$f")"
+        [[ -f "$share_dir/build/engine/block/archive/$bn" ]] || cp -n "$f" "$share_dir/build/engine/block/archive/$bn" 2>/dev/null || true
+      done
+      for f in "$ROOT_DIR/build/engine/image4"/*; do
+        [[ -f "$f" ]] || continue
+        local bn=""
+        bn="$(basename "$f")"
+        [[ -f "$share_dir/build/engine/image4/$bn" ]] || cp -n "$f" "$share_dir/build/engine/image4/$bn" 2>/dev/null || true
+      done
+    else
+      chmod +x "$dst_bin" 2>/dev/null || true
+      printf '%s\n' "$want_sig" > "$sig_file" 2>/dev/null || true
+    fi
+
+    local icon_dir="$HOME/.local/share/icons/hicolor/256x256/apps"
+    local apps_dir="$HOME/.local/share/applications"
+    local desktop_file="$apps_dir/yigitzra1n.desktop"
+    mkdir -p "$icon_dir" "$apps_dir" 2>/dev/null || true
+    [[ -f "$share_dir/gui/ui/icon.png" ]] && cp -f "$share_dir/gui/ui/icon.png" "$icon_dir/yigitzra1n.png" 2>/dev/null || true
+
+    local had_desktop=0
+    [[ -f "$desktop_file" ]] && had_desktop=1
+    cat > "$desktop_file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=yigitzra1n
+Comment=iOS 16.7.16 (20H392) for iPhone 6s
+Exec="$dst_bin"
+Icon=yigitzra1n
+Terminal=false
+Categories=Utility;Development;
+EOF
+    chmod 755 "$desktop_file" 2>/dev/null || true
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+    if [[ "$had_desktop" -eq 0 && "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
+      echo "[+] Desktop app installed: $desktop_file"
+    fi
+  fi
 }
 
 if [[ -z "${SSL_CERT_FILE:-}" && -f /etc/ssl/cert.pem ]]; then
@@ -273,6 +456,11 @@ run_self_update() {
   return 0
 }
 
+if [[ "$CMD" == "_post-update" ]]; then
+  ensure_global_launcher_and_path
+  exit 0
+fi
+
 if [[ "$CMD" == "version" ]]; then
   run_self_update "version"
   exit $?
@@ -281,6 +469,9 @@ fi
 if [[ "$CMD" == "update" ]]; then
   run_self_update "apply"
   upd_exit=$?
+  if [[ "$upd_exit" -eq 0 && "${YIGITZRA1N_POST_UPDATE:-0}" != "1" ]]; then
+    exec env YIGITZRA1N_POST_UPDATE=1 YIGITZRA1N_NO_UPDATE=1 bash "$ROOT_DIR/yigitzra1n.sh" _post-update --no-update
+  fi
   ensure_global_launcher_and_path
   exit "$upd_exit"
 fi

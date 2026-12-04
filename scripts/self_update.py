@@ -125,12 +125,24 @@ def get_remote_sha(repo_url: str, sha_url: str, branch: str, timeout: int) -> st
     return ""
 
 def ensure_exec_permissions(root: pathlib.Path) -> None:
-    targets = [root / "yigitzra1n.sh"]
+    targets = [
+        root / "yigitzra1n.sh",
+        root / "yigitzra1n-gui",
+        root / "yigitzra1n.app" / "Contents" / "MacOS" / "yigitzra1n",
+    ]
     scripts_dir = root / "scripts"
     if scripts_dir.is_dir():
         for p in scripts_dir.iterdir():
             if p.suffix in {".sh", ".py"} and p.is_file():
                 targets.append(p)
+    for host_dir in (
+        root / "tools" / "host_bin",
+        root / "tools" / "host_bin" / "linux-x86_64",
+    ):
+        if host_dir.is_dir():
+            for p in host_dir.iterdir():
+                if p.is_file():
+                    targets.append(p)
     for t in targets:
         if t.is_file() and not t.is_symlink():
             try:
@@ -138,6 +150,16 @@ def ensure_exec_permissions(root: pathlib.Path) -> None:
                 t.chmod(mode | 0o755)
             except OSError:
                 pass
+    if platform.system() == "Darwin" and (root / "yigitzra1n.app").is_dir() and shutil.which("xattr"):
+        try:
+            subprocess.run(
+                ["xattr", "-dr", "com.apple.quarantine", str(root / "yigitzra1n.app")],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
 
 def update_git_repo(
     root: pathlib.Path,
