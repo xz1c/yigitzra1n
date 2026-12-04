@@ -437,6 +437,9 @@ static void draw_bootlogo(void) {
     }
 
     cache_clean_and_invalidate(gFramebuffer, fb_pixels * 4u);
+    if (have_base_fb) {
+        cache_clean_and_invalidate(base_fb, fb_pixels * 4u);
+    }
     printf("[LOGO] yigitzra1n drawn cleanly (%ux%u stride=%u depth=%llu base_fb=%d)\n",
            gWidth, gHeight, gRowPixels, (unsigned long long)depth, have_base_fb);
 }

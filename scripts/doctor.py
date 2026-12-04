@@ -76,71 +76,150 @@ def main() -> int:
     def p_info(msg: str) -> None:
         print(f"  [INFO] {msg}")
 
+    ver_file = root / "VERSION"
+    ver_str = ver_file.read_text(encoding="utf-8", errors="ignore").strip() if ver_file.is_file() else "3.0"
     print("======================================================================")
-    print("  yigitzra1n doctor (v2.2) — Host, Toolchain & Device Diagnostics")
+    print(f"  yigitzra1n doctor (v{ver_str}) — Host, Toolchain & Device Diagnostics")
     print("======================================================================")
 
+    host_os = platform.system()
+    host_arch = platform.machine()
+    linux_tool_dir = root / f"tools/host_bin/linux-{host_arch}"
+    if not linux_tool_dir.is_dir():
+        linux_tool_dir = root / "tools/host_bin/linux-x86_64"
+    extra_tool_dirs = (
+        (str(linux_tool_dir), "/usr/local/bin", "/usr/bin")
+        if host_os == "Linux"
+        else ("/opt/homebrew/bin", "/usr/local/bin")
+    )
+
     print("\n[1] Host & Working Directory")
-    if platform.system() != "Darwin":
-        p_fail(f"Unsupported OS: {platform.system()} (macOS required)")
-    else:
+    if host_os == "Darwin":
         _, ver_out, _ = run_cmd(["sw_vers", "-productVersion"])
         macos_ver = ver_out.strip() or platform.mac_ver()[0]
-        p_ok(f"macOS {macos_ver} ({platform.machine()})")
+        p_ok(f"macOS {macos_ver} ({host_arch})")
+    elif host_os == "Linux":
+        pretty = "Linux"
+        os_rel = Path("/etc/os-release")
+        if os_rel.is_file():
+            for ln in os_rel.read_text(errors="ignore").splitlines():
+                if ln.startswith("PRETTY_NAME="):
+                    pretty = ln.split("=", 1)[1].strip().strip('"')
+                    break
+        if host_arch == "x86_64":
+            p_ok(f"{pretty} ({host_arch})")
+        else:
+            p_fail(f"Unsupported Linux architecture: {host_arch} (x86_64 required)")
+    else:
+        p_fail(f"Unsupported OS: {host_os} (macOS or Linux x86_64 required)")
 
     check_path = args.caller_pwd or str(root)
     if "Mobile Documents" in check_path or "com~apple~CloudDocs" in check_path:
         p_warn(f"Path is inside iCloud Drive ({check_path}); large IPSWs may be offloaded")
     elif build_dir.is_symlink():
         p_ok(f"Workspace path: {root} (build/ -> {build_dir.resolve()})")
-    elif any(seg in check_path for seg in ("/Desktop", "/Documents")) and "Application Support" not in str(root):
+    elif host_os == "Darwin" and any(seg in check_path for seg in ("/Desktop", "/Documents")) and "Application Support" not in str(root):
         p_warn(f"Source path ({check_path}) may be synced by iCloud Drive Desktop/Documents")
     else:
         p_ok(f"Install path: {root}")
 
-    print("\n[2] Xcode CLT & Host Build Tools")
-    rc_clt, clt_out, _ = run_cmd(["xcode-select", "-p"])
-    if rc_clt == 0 and clt_out.strip():
-        p_ok(f"Developer dir: {clt_out.strip()}")
-    else:
-        p_fail("Xcode Command Line Tools missing (run: xcode-select --install)")
-
-    for tool in ("clang", "codesign", "hdiutil", "asr", "curl", "tar", "unzip", "python3"):
-        path = which_bin(tool)
-        if path:
-            p_ok(f"{tool}: {path}")
+    if host_os == "Darwin":
+        print("\n[2] Xcode CLT & Host Build Tools")
+        rc_clt, clt_out, _ = run_cmd(["xcode-select", "-p"])
+        if rc_clt == 0 and clt_out.strip():
+            p_ok(f"Developer dir: {clt_out.strip()}")
         else:
-            p_fail(f"Missing core tool: {tool} (run: xcode-select --install)")
+            p_fail("Xcode Command Line Tools missing (run: xcode-select --install)")
 
-    print("\n[3] Homebrew & USB/SSH Dependencies")
-    brew = which_bin("brew")
-    if brew:
-        p_ok(f"brew: {brew}")
-    else:
-        p_fail("Homebrew not installed (https://brew.sh)")
+        for tool in ("clang", "codesign", "hdiutil", "asr", "curl", "tar", "unzip", "python3"):
+            path = which_bin(tool, extra_tool_dirs)
+            if path:
+                p_ok(f"{tool}: {path}")
+            else:
+                p_fail(f"Missing core tool: {tool} (run: xcode-select --install)")
 
-    for tool, pkg in (
-        ("zstd", "zstd"),
-        ("iproxy", "libimobiledevice"),
-        ("idevice_id", "libimobiledevice"),
-        ("ideviceinfo", "libimobiledevice"),
-        ("irecovery", "libirecovery"),
-        ("sshpass", "hudochenkov/sshpass/sshpass"),
-    ):
-        path = which_bin(tool)
-        if path:
-            p_ok(f"{tool}: {path}")
+        print("\n[3] Homebrew & USB/SSH Dependencies")
+        brew = which_bin("brew", extra_tool_dirs)
+        if brew:
+            p_ok(f"brew: {brew}")
         else:
-            p_fail(f"Missing {tool} (brew install {pkg})")
+            p_fail("Homebrew not installed (https://brew.sh)")
 
-    libusb_found = next(
-        (p for p in ("/opt/homebrew/lib/libusb-1.0.dylib", "/usr/local/lib/libusb-1.0.dylib") if os.path.isfile(p)),
-        "",
-    )
-    if libusb_found:
-        p_ok(f"libusb: {libusb_found}")
+        for tool, pkg in (
+            ("zstd", "zstd"),
+            ("iproxy", "libimobiledevice"),
+            ("idevice_id", "libimobiledevice"),
+            ("ideviceinfo", "libimobiledevice"),
+            ("irecovery", "libirecovery"),
+            ("sshpass", "hudochenkov/sshpass/sshpass"),
+        ):
+            path = which_bin(tool, extra_tool_dirs)
+            if path:
+                p_ok(f"{tool}: {path}")
+            else:
+                p_fail(f"Missing {tool} (brew install {pkg})")
+
+        libusb_found = next(
+            (p for p in ("/opt/homebrew/lib/libusb-1.0.dylib", "/usr/local/lib/libusb-1.0.dylib") if os.path.isfile(p)),
+            "",
+        )
+        if libusb_found:
+            p_ok(f"libusb: {libusb_found}")
+        else:
+            p_fail("Missing libusb-1.0.dylib (brew install libusb)")
     else:
-        p_fail("Missing libusb-1.0.dylib (brew install libusb)")
+        print("\n[2] Linux Compiler, Mach-O Cross-Toolchain & APFS/DMG Tools")
+        for tool in ("clang", "cc", "ld.lld", "llvm-otool", "ar", "arm64-apple-darwin-ld", "ldid", "apfs-tool", "dmg", "img4", "fsck.hfsplus", "curl", "tar", "unzip", "python3"):
+            path = which_bin(tool, extra_tool_dirs)
+            if path:
+                p_ok(f"{tool}: {path}")
+            else:
+                p_fail(f"Missing Linux toolchain binary: {tool}")
+        path_7z = which_bin("7z", extra_tool_dirs) or which_bin("7zz", extra_tool_dirs)
+        if path_7z:
+            p_ok(f"7z: {path_7z}")
+        else:
+            p_fail("Missing 7z/7zz (sudo apt install p7zip-full)")
+
+        print("\n[3] Linux USB/SSH & iOS SDK Dependencies")
+        for tool in ("zstd", "iproxy", "idevice_id", "ideviceinfo", "irecovery", "sshpass"):
+            path = which_bin(tool, extra_tool_dirs)
+            if path:
+                p_ok(f"{tool}: {path}")
+            else:
+                p_fail(f"Missing {tool} (install libimobiledevice-utils / irecovery / zstd / sshpass)")
+
+        libusb_found = next(
+            (p for p in (
+                "/usr/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+                "/usr/lib/x86_64-linux-gnu/libusb-1.0.so",
+                "/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+                "/usr/lib/libusb-1.0.so.0",
+                "/usr/local/lib/libusb-1.0.so.0",
+            ) if os.path.exists(p)),
+            "",
+        )
+        if libusb_found:
+            p_ok(f"libusb: {libusb_found}")
+        else:
+            p_fail("Missing libusb-1.0.so.0 (sudo apt install libusb-1.0-0-dev)")
+
+        rc_sdk, sdk_out, _ = run_cmd([sys.executable, str(root / "scripts/prepare_ios_sdk.py"), str(root)], timeout=10.0)
+        if rc_sdk == 0 and sdk_out.strip():
+            p_ok(f"iOS SDK: {sdk_out.strip()}")
+        else:
+            p_warn("Theos iPhoneOS SDK not cached yet (will auto-download on first prepare)")
+
+        udev_has_pongo = any(
+            "4141" in p.read_text(encoding="utf-8", errors="ignore")
+            for base in ("/etc/udev/rules.d", "/lib/udev/rules.d", "/usr/lib/udev/rules.d")
+            for p in Path(base).glob("*.rules")
+            if Path(base).is_dir() and p.is_file()
+        )
+        if udev_has_pongo:
+            p_ok("udev rules: PongoOS (05ac:4141) USB access configured")
+        else:
+            p_warn("udev rules: no 05ac:4141 (PongoOS) rule found — run install/boot with sudo or add a udev rule")
 
     print("\n[4] Python Virtual Environment")
     if venv_py.is_file() and os.access(venv_py, os.X_OK):
@@ -203,7 +282,10 @@ def main() -> int:
         p_ok(f"Signed SEP artifact: {sep_img4s[0].name}")
 
     host_req = ("Kernel64Patcher", "img4", "iBootpatch2")
-    host_dir = root / "tools/host_bin" if (root / "tools/host_bin").is_dir() else build_dir / "host_bin"
+    if host_os == "Linux":
+        host_dir = linux_tool_dir if linux_tool_dir.is_dir() else build_dir / "host_bin"
+    else:
+        host_dir = root / "tools/host_bin" if (root / "tools/host_bin").is_dir() else build_dir / "host_bin"
     host_missing = [t for t in host_req if not (host_dir / t).is_file()]
     rel_host = host_dir.relative_to(root)
     if not host_missing:

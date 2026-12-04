@@ -1,6 +1,12 @@
 
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
+#else
+#include <openssl/sha.h>
+#define CC_SHA256(data, len, md) SHA256((const unsigned char *)(data), (size_t)(len), (unsigned char *)(md))
+typedef unsigned int CC_LONG;
+#endif
 #include <errno.h>
 #include <inttypes.h>
 #include <stdint.h>

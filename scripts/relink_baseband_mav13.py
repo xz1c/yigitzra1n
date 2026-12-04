@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
 import base64
 from collections import deque
@@ -256,11 +257,18 @@ def compile_d2255_bridge():
         src_p = td_p / "bridge.c"
         obj_p = td_p / "bridge.o"
         src_p.write_text(D2255_BRIDGE_C)
-        subprocess.run(
+        import platform
+        is_darwin = platform.system() == "Darwin"
+        clang_bin = "/usr/bin/clang" if is_darwin else (shutil.which("clang") or "/usr/bin/clang")
+        cc_cmd = [
+            clang_bin,
+            "-target",
+            "arm64-apple-ios16.0",
+        ]
+        if not is_darwin:
+            cc_cmd.append("-ffreestanding")
+        cc_cmd.extend(
             [
-                "/usr/bin/clang",
-                "-target",
-                "arm64-apple-ios16.0",
                 "-Wno-incompatible-sysroot",
                 "-O2",
                 "-fno-builtin",
@@ -272,9 +280,9 @@ def compile_d2255_bridge():
                 str(src_p),
                 "-o",
                 str(obj_p),
-            ],
-            check=True,
+            ]
         )
+        subprocess.run(cc_cmd, check=True)
         obj = obj_p.read_bytes()
         m = rl.parse_macho(obj)
         text_sec = m["segs"][0]["sects"][0]

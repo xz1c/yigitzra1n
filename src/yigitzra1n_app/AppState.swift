@@ -18,7 +18,10 @@ final class AppState: ObservableObject {
     @Published var isUpdatingApp: Bool = false
     @Published var updateStatusText: String?
 
-    @Published var messages: [TelemetryMessage] = []
+    private static let senderNameKey = "yg_chat_sender_name"
+
+    @Published var chatItems: [ChatItem] = []
+    @Published var senderName: String = UserDefaults.standard.string(forKey: "yg_chat_sender_name") ?? ""
     @Published var isLoadingMessages: Bool = false
     @Published var isSendingMessage: Bool = false
     @Published var messagesError: String?
@@ -264,6 +267,12 @@ final class AppState: ObservableObject {
         }
     }
 
+    func updateSenderName(_ name: String) {
+        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        senderName = clean
+        UserDefaults.standard.set(clean, forKey: Self.senderNameKey)
+    }
+
     func loadMessages() {
         guard let cid = status?.deviceClientId, !cid.isEmpty else { return }
         isLoadingMessages = true
@@ -272,8 +281,11 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async {
                 self.isLoadingMessages = false
                 switch result {
-                case .success(let list):
-                    self.messages = list
+                case .success(let (list, remoteName)):
+                    self.chatItems = list
+                    if self.senderName.isEmpty && !remoteName.isEmpty {
+                        self.updateSenderName(remoteName)
+                    }
                 case .failure(let err):
                     self.messagesError = err.localizedDescription
                 }
@@ -290,12 +302,14 @@ final class AppState: ObservableObject {
         }
         isSendingMessage = true
         messagesError = nil
+        let nameToSend = senderName
         let dispatchSend: (DeviceStatus) -> Void = { st in
             NetworkService.shared.sendMessage(
                 clientId: st.deviceClientId,
                 text: trimmed,
                 iosVersion: st.iosVersion,
-                board: st.board
+                board: st.board,
+                senderName: nameToSend
             ) { result in
                 DispatchQueue.main.async {
                     self.isSendingMessage = false

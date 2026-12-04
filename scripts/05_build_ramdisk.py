@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
+import json
 import os
+import platform
 import plistlib
 import re
 import shutil
@@ -12,10 +15,15 @@ from pathlib import Path
 import pyimg4
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-_DEFAULT_TMP = ROOT_DIR / "build/.tmp"
-_DEFAULT_TMP.mkdir(parents=True, exist_ok=True)
-os.environ.setdefault("TMPDIR", str(_DEFAULT_TMP))
-tempfile.tempdir = str(_DEFAULT_TMP)
+IS_LINUX = platform.system() != "Darwin"
+os.umask(0o022)
+if IS_LINUX:
+    _DEFAULT_TMP = ROOT_DIR / "build/.tmp"
+    _DEFAULT_TMP.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("TMPDIR", str(_DEFAULT_TMP))
+    tempfile.tempdir = str(_DEFAULT_TMP)
+else:
+    _DEFAULT_TMP = Path("/tmp")
 
 RESTORED_EXTERNAL_PATCHES = [
     (0x030558, "fc6fbca9f65701a9", "00008052c0035fd6", "install_root_hash -> return 0"),
@@ -50,23 +58,64 @@ SSH_ENTITLEMENTS = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 def find_tool(name: str) -> str:
-    for cand in (f"/opt/homebrew/bin/{name}", f"/usr/local/bin/{name}", shutil.which(name) or ""):
-        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+    host_dirs = (
+        [
+            str(ROOT_DIR / f"tools/host_bin/linux-{platform.machine()}"),
+            str(ROOT_DIR / "tools/host_bin/linux-x86_64"),
+            "/usr/local/bin",
+            "/usr/bin",
+        ]
+        if IS_LINUX
+        else [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+        ]
+    )
+    for d in host_dirs:
+        cand = os.path.join(d, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
+    found = shutil.which(name)
+    if found and os.access(found, os.X_OK):
+        return found
     raise RuntimeError(f"Required tool not found: {name}")
 
-def sign_binary(binary_path: Path, ent_path: Path = None) -> bytes:
-    cmd = ["codesign", "-f", "-s", "-"]
-    if ent_path is not None:
-        cmd += ["--entitlements", str(ent_path)]
-    cmd.append(str(binary_path))
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    proc = subprocess.run(["codesign", "-dvvv", str(binary_path)], capture_output=True, text=True)
-    info = proc.stdout + "\n" + proc.stderr
+def find_otool() -> str:
+    return shutil.which("otool") or find_tool("llvm-otool")
+
+
+def read_entitlements_xml(binary_path: Path) -> bytes:
+    if not IS_LINUX:
+        return subprocess.check_output(
+            ["codesign", "-d", "--entitlements", "-", "--xml", str(binary_path)],
+            stderr=subprocess.DEVNULL,
+        )
+    ldid_bin = find_tool("ldid")
+    r = subprocess.run([ldid_bin, "-e", str(binary_path)], capture_output=True)
+    return r.stdout if r.returncode == 0 else b""
+
+
+def sign_binary(binary_path: Path, ent_path: Path = None) -> bytes:
+    if not IS_LINUX:
+        cmd = ["codesign", "-f", "-s", "-"]
+        if ent_path is not None:
+            cmd += ["--entitlements", str(ent_path)]
+        cmd.append(str(binary_path))
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        proc = subprocess.run(["codesign", "-dvvv", str(binary_path)], capture_output=True, text=True)
+        info = proc.stdout + "\n" + proc.stderr
+    else:
+        ldid_bin = find_tool("ldid")
+        cmd = [ldid_bin, f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(binary_path)]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.run([ldid_bin, "-h", str(binary_path)], capture_output=True, text=True)
+        info = proc.stdout + "\n" + proc.stderr
+
     m = re.search(r"CandidateCDHash sha256=([0-9a-fA-F]{40})", info) or re.search(r"^CDHash=([0-9a-fA-F]{40})$", info, re.M)
     if not m:
-        raise RuntimeError(f"Could not parse SHA-256 CDHash from codesign for {binary_path}:\n{info}")
+        raise RuntimeError(f"Could not parse SHA-256 CDHash for {binary_path}:\n{info}")
     return bytes.fromhex(m.group(1))
 
 def append_to_trustcache_v1(raw_tc: bytes, extra_hashes: list) -> bytes:
@@ -104,10 +153,7 @@ def find_erase_ramdisk_in_ipsw(ipsw_path: Path):
     raise RuntimeError(f"Could not locate Erase RestoreRamDisk inside {ipsw_path}")
 
 def patch_restored_external(bin_path: Path) -> bytes:
-    ent_xml = subprocess.check_output(
-        ["codesign", "-d", "--entitlements", "-", "--xml", str(bin_path)],
-        stderr=subprocess.DEVNULL,
-    )
+    ent_xml = read_entitlements_xml(bin_path)
     ent_path = bin_path.with_suffix(".ent.plist")
     ent_path.write_bytes(ent_xml)
 
@@ -156,7 +202,7 @@ def is_macho(p: Path) -> bool:
 def patch_sshd_disable_seatbelt(sshd_path: Path) -> bool:
     if not sshd_path.is_file():
         return False
-    dis = subprocess.check_output(["otool", "-tvV", str(sshd_path)], text=True)
+    dis = subprocess.check_output([find_otool(), "-tvV", str(sshd_path)], text=True)
     patch_vas = []
     for ln in dis.splitlines():
         if "symbol stub for: _sandbox_init" in ln and "\tbl\t" in ln:
@@ -234,30 +280,62 @@ def build_restore_ramdisk(raw_rd: bytes, raw_tc: bytes, out_rd: Path, out_tc: Pa
         tmp = Path(tmp_s)
         dmg = tmp / "rd_erase.dmg"
         dmg.write_bytes(raw_rd)
-        mnt = tmp / "mnt"
-        attach_dmg_rw(dmg, mnt)
-        try:
-            re_path = mnt / "usr/local/bin/restored_external"
-            assert re_path.is_file(), f"Missing {re_path}"
-            local_re = tmp / "restored_external"
-            shutil.copy2(re_path, local_re)
-            cdhash_re = patch_restored_external(local_re)
-            re_path.unlink()
-            shutil.copy2(local_re, re_path)
-            os.chmod(re_path, 0o755)
 
-            tel_path = mnt / "usr/lib/libTelephonyUtilDynamic.dylib"
-            assert tel_path.is_file(), f"Missing {tel_path}"
+        if not IS_LINUX:
+            mnt = tmp / "mnt"
+            attach_dmg_rw(dmg, mnt)
+            try:
+                re_path = mnt / "usr/local/bin/restored_external"
+                assert re_path.is_file(), f"Missing {re_path}"
+                local_re = tmp / "restored_external"
+                shutil.copy2(re_path, local_re)
+                cdhash_re = patch_restored_external(local_re)
+                re_path.unlink()
+                shutil.copy2(local_re, re_path)
+                os.chmod(re_path, 0o755)
+
+                tel_path = mnt / "usr/lib/libTelephonyUtilDynamic.dylib"
+                assert tel_path.is_file(), f"Missing {tel_path}"
+                local_tel_in = tmp / "libTelephonyUtilDynamic.in.dylib"
+                local_tel_out = tmp / "libTelephonyUtilDynamic.dylib"
+                shutil.copy2(tel_path, local_tel_in)
+                subprocess.run([str(bb_patcher), str(local_tel_in), str(local_tel_out)], check=True)
+                cdhash_tel = sign_binary(local_tel_out, None)
+                tel_path.unlink()
+                shutil.copy2(local_tel_out, tel_path)
+                os.chmod(tel_path, 0o755)
+            finally:
+                detach_dmg(mnt)
+        else:
+            apfs_tool = find_tool("apfs-tool")
+            def run_apfs(*apfs_args: str, check: bool = True, capture: bool = False):
+                return subprocess.run(
+                    [apfs_tool, str(dmg), "-q", *apfs_args],
+                    check=check,
+                    stdout=subprocess.DEVNULL if capture else None,
+                    stderr=subprocess.DEVNULL if capture else None,
+                )
+
+            run_apfs("unseal", check=False, capture=True)
+            local_re = tmp / "restored_external"
+            run_apfs("extract", "/usr/local/bin/restored_external", str(local_re))
+            cdhash_re = patch_restored_external(local_re)
+            os.chmod(local_re, 0o755)
+
             local_tel_in = tmp / "libTelephonyUtilDynamic.in.dylib"
             local_tel_out = tmp / "libTelephonyUtilDynamic.dylib"
-            shutil.copy2(tel_path, local_tel_in)
+            run_apfs("extract", "/usr/lib/libTelephonyUtilDynamic.dylib", str(local_tel_in))
             subprocess.run([str(bb_patcher), str(local_tel_in), str(local_tel_out)], check=True)
             cdhash_tel = sign_binary(local_tel_out, None)
-            tel_path.unlink()
-            shutil.copy2(local_tel_out, tel_path)
-            os.chmod(tel_path, 0o755)
-        finally:
-            detach_dmg(mnt)
+            os.chmod(local_tel_out, 0o755)
+
+            run_apfs("rm", "/usr/local/bin/restored_external", check=False, capture=True)
+            run_apfs("add", "-p", str(local_re), "/usr/local/bin/restored_external")
+            run_apfs("chown", "0:0", "/usr/local/bin/restored_external")
+            run_apfs("rm", "/usr/lib/libTelephonyUtilDynamic.dylib", check=False, capture=True)
+            run_apfs("add", "-p", str(local_tel_out), "/usr/lib/libTelephonyUtilDynamic.dylib")
+            run_apfs("chown", "0:0", "/usr/lib/libTelephonyUtilDynamic.dylib")
+            run_apfs("verify")
 
         rd_im4p = pyimg4.IM4P(fourcc="rdsk", payload=dmg.read_bytes())
         out_rd.parent.mkdir(parents=True, exist_ok=True)
@@ -328,7 +406,8 @@ def collect_minimal_ssh_closure(stage: Path) -> list:
             if next_p.exists() and jb in next_p.parents:
                 queue.append(next_p)
             continue
-        out = subprocess.run(["otool", "-L", str(cur)], capture_output=True, text=True).stdout
+        otool_bin = find_otool()
+        out = subprocess.run([otool_bin, "-L", str(cur)], capture_output=True, text=True).stdout
         for ln in out.splitlines()[1:]:
             dep = ln.strip().split(" ")[0]
             if dep.startswith("@rpath/"):
@@ -368,16 +447,18 @@ def build_ramdisk_compat_dylibs(tmp_dir: Path, ent_none: bool = True) -> list:
         c_path = tmp_dir / f"{fname}.c"
         d_path = tmp_dir / fname
         c_path.write_text(code, encoding="utf-8")
-        subprocess.run(
-            [
-                "clang", "-isysroot", sdk, "-target", "arm64-apple-ios15.0",
-                "-dynamiclib", "-Os", "-Wall", "-Wextra",
-                "-install_name", install_name,
-                "-compatibility_version", "1.0", "-current_version", "1.0",
-                str(c_path), "-o", str(d_path),
-            ],
-            check=True,
-        )
+        clang_cmd = [
+            "clang", "-isysroot", sdk, "-target", "arm64-apple-ios15.0",
+        ]
+        if IS_LINUX:
+            clang_cmd.append("-fuse-ld=lld")
+        clang_cmd.extend([
+            "-dynamiclib", "-Os", "-Wall", "-Wextra",
+            "-install_name", install_name,
+            "-compatibility_version", "1.0", "-current_version", "1.0",
+            str(c_path), "-o", str(d_path),
+        ])
+        subprocess.run(clang_cmd, check=True)
         cdh = sign_binary(d_path, None)
         built.append((fname, d_path, cdh))
     return built
@@ -459,64 +540,164 @@ def build_ssh_ramdisk(
         for _fname, _dpath, _cdh in compat_dylibs:
             cdhashes.append(_cdh)
 
-        mnt_new = tmp / "mnt_new"
-        attach_dmg_rw(dmg, mnt_new)
-        try:
-            usr_lib = mnt_new / "usr/lib"
-            usr_lib.mkdir(parents=True, exist_ok=True)
+        if not IS_LINUX:
+            mnt_new = tmp / "mnt_new"
+            attach_dmg_rw(dmg, mnt_new)
+            try:
+                usr_lib = mnt_new / "usr/lib"
+                usr_lib.mkdir(parents=True, exist_ok=True)
+                for fname, dpath, _cdh in compat_dylibs:
+                    dst_lib = usr_lib / fname
+                    if not dst_lib.exists():
+                        shutil.copy2(dpath, dst_lib)
+                        os.chmod(dst_lib, 0o755)
+                fw_dir = mnt_new / "usr/standalone/firmware"
+                if fw_dir.is_dir():
+                    keep_fw = {"S3E", "BFH", "storagetunables"}
+                    for entry in list(fw_dir.iterdir()):
+                        if entry.name in keep_fw:
+                            continue
+                        if entry.is_dir():
+                            shutil.rmtree(entry, ignore_errors=True)
+                        else:
+                            entry.unlink(missing_ok=True)
+                shutil.rmtree(mnt_new / "usr/standalone/update", ignore_errors=True)
+                for lproj in (mnt_new / "System/Library").rglob("*.lproj"):
+                    if lproj.is_dir() and lproj.name not in ("en.lproj", "English.lproj", "Base.lproj"):
+                        shutil.rmtree(lproj, ignore_errors=True)
+
+                dst_jb = mnt_new / "var/jb"
+                dst_jb.parent.mkdir(parents=True, exist_ok=True)
+                if dst_jb.exists():
+                    shutil.rmtree(dst_jb)
+                subprocess.run(["cp", "-a", str(jb_min), str(dst_jb)], check=True)
+                assert (dst_jb / "usr/sbin/sshd").stat().st_size > 100_000, "sshd truncated in SSH RamDisk"
+                assert (dst_jb / "usr/lib/libcrypto.3.dylib").stat().st_size > 1_000_000, "libcrypto.3.dylib truncated in SSH RamDisk"
+
+                (mnt_new / "bin").mkdir(parents=True, exist_ok=True)
+                for sh_name in ("sh", "bash"):
+                    sp = mnt_new / "bin" / sh_name
+                    if not sp.exists() and not sp.is_symlink():
+                        sp.symlink_to("/var/jb/usr/bin/bash")
+                (mnt_new / "usr/libexec").mkdir(parents=True, exist_ok=True)
+                sftp_link = mnt_new / "usr/libexec/sftp-server"
+                if not sftp_link.exists() and not sftp_link.is_symlink():
+                    sftp_link.symlink_to("/var/jb/usr/libexec/sftp-server")
+
+                re_path = mnt_new / "usr/local/bin/restored_external"
+                if re_path.is_file():
+                    re_path.unlink()
+
+                shutil.copy2(local_init, re_path)
+                os.chmod(re_path, 0o755)
+                init_dst = mnt_new / "usr/local/bin/ssh_rd_init"
+                shutil.copy2(local_init, init_dst)
+                os.chmod(init_dst, 0o755)
+                if local_reset is not None:
+                    rst_dst = mnt_new / "usr/local/bin/rd_reset_apfs"
+                    shutil.copy2(local_reset, rst_dst)
+                    os.chmod(rst_dst, 0o755)
+            finally:
+                detach_dmg(mnt_new)
+        else:
+            apfs_tool = find_tool("apfs-tool")
+            subprocess.run([apfs_tool, str(dmg), "-q", "unseal"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            all_paths = {}
+            inv_json = tmp / "rd_inv.json"
+            inv_res = subprocess.run([apfs_tool, str(dmg), "-q", "inventory", str(inv_json), "--metadata-only"], capture_output=True, text=True)
+            if inv_res.returncode == 0 and inv_json.is_file():
+                inv = json.loads(inv_json.read_text(encoding="utf-8"))
+                for node in inv.get("nodes", []):
+                    is_dir = ("content" not in node) and ("symlink" not in node)
+                    kind = "symlink" if "symlink" in node else ("file" if "content" in node else "dir")
+                    for rel_p in node.get("paths", []):
+                        if not rel_p:
+                            continue
+                        p_str = rel_p if rel_p.startswith("/") else "/" + rel_p
+                        all_paths[p_str] = kind
+            else:
+                fw_ls = subprocess.run([apfs_tool, str(dmg), "-q", "ls", "/usr/standalone/firmware"], capture_output=True, text=True)
+                for ln in fw_ls.stdout.splitlines():
+                    parts = ln.split(None, 6)
+                    nm = parts[6].strip().split(" -> ", 1)[0].rstrip("/") if (len(parts) == 7 and parts[0].isdigit()) else ""
+                    if nm and nm not in (".", ".."):
+                        all_paths[f"/usr/standalone/firmware/{nm}"] = "dir"
+                for check_p in ("/private/var/jb", "/var/jb", "/usr/local/bin/restored_external", "/bin/sh", "/bin/bash", "/usr/libexec/sftp-server", "/usr/lib/libsandbox.1.dylib", "/usr/lib/libresolv.9.dylib"):
+                    st_chk = subprocess.run([apfs_tool, str(dmg), "-q", "stat", check_p], capture_output=True)
+                    if st_chk.returncode == 0:
+                        all_paths[check_p] = "exists"
+
+            keep_fw = {"S3E", "BFH", "storagetunables"}
+            keep_lproj = {"en.lproj", "English.lproj", "Base.lproj"}
+            rm_targets = []
+            for p_str, kind in sorted(all_paths.items()):
+                if p_str.startswith("/usr/standalone/firmware/") and p_str.count("/") == 4:
+                    if p_str.rsplit("/", 1)[1] not in keep_fw:
+                        rm_targets.append(p_str)
+                elif p_str.startswith("/System/Library/") and p_str.endswith(".lproj") and kind == "dir":
+                    bname = p_str.rsplit("/", 1)[1]
+                    if bname not in keep_lproj and ".lproj/" not in p_str:
+                        rm_targets.append(p_str)
+
+            for rm_p in rm_targets:
+                subprocess.run([apfs_tool, str(dmg), "-q", "rm", "-r", rm_p], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([apfs_tool, str(dmg), "-q", "rm", "-r", "/usr/standalone/update"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for rm_old in ("/private/var/jb", "/usr/local/bin/restored_external"):
+                if rm_old in all_paths:
+                    subprocess.run([apfs_tool, str(dmg), "-q", "rm", "-r", rm_old], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            overlay = tmp / "rd_overlay"
+            (overlay / "usr/lib").mkdir(parents=True, exist_ok=True)
             for fname, dpath, _cdh in compat_dylibs:
-                dst_lib = usr_lib / fname
-                if not dst_lib.exists():
+                if f"/usr/lib/{fname}" not in all_paths:
+                    dst_lib = overlay / "usr/lib" / fname
                     shutil.copy2(dpath, dst_lib)
                     os.chmod(dst_lib, 0o755)
-            fw_dir = mnt_new / "usr/standalone/firmware"
-            if fw_dir.is_dir():
-                keep_fw = {"S3E", "BFH", "storagetunables"}
-                for entry in list(fw_dir.iterdir()):
-                    if entry.name in keep_fw:
-                        continue
-                    if entry.is_dir():
-                        shutil.rmtree(entry, ignore_errors=True)
-                    else:
-                        entry.unlink(missing_ok=True)
-            shutil.rmtree(mnt_new / "usr/standalone/update", ignore_errors=True)
-            for lproj in (mnt_new / "System/Library").rglob("*.lproj"):
-                if lproj.is_dir() and lproj.name not in ("en.lproj", "English.lproj", "Base.lproj"):
-                    shutil.rmtree(lproj, ignore_errors=True)
 
-            dst_jb = mnt_new / "var/jb"
-            dst_jb.parent.mkdir(parents=True, exist_ok=True)
-            if dst_jb.exists():
-                shutil.rmtree(dst_jb)
-            subprocess.run(["cp", "-a", str(jb_min), str(dst_jb)], check=True)
-            assert (dst_jb / "usr/sbin/sshd").stat().st_size > 100_000, "sshd truncated in SSH RamDisk"
-            assert (dst_jb / "usr/lib/libcrypto.3.dylib").stat().st_size > 1_000_000, "libcrypto.3.dylib truncated in SSH RamDisk"
+            shutil.copytree(jb_min, overlay / "private/var/jb", symlinks=True)
+            assert (overlay / "private/var/jb/usr/sbin/sshd").stat().st_size > 100_000, "sshd truncated in SSH RamDisk"
+            assert (overlay / "private/var/jb/usr/lib/libcrypto.3.dylib").stat().st_size > 1_000_000, "libcrypto.3.dylib truncated in SSH RamDisk"
 
-            (mnt_new / "bin").mkdir(parents=True, exist_ok=True)
+            (overlay / "bin").mkdir(parents=True, exist_ok=True)
             for sh_name in ("sh", "bash"):
-                sp = mnt_new / "bin" / sh_name
-                if not sp.exists() and not sp.is_symlink():
-                    sp.symlink_to("/var/jb/usr/bin/bash")
-            (mnt_new / "usr/libexec").mkdir(parents=True, exist_ok=True)
-            sftp_link = mnt_new / "usr/libexec/sftp-server"
-            if not sftp_link.exists() and not sftp_link.is_symlink():
-                sftp_link.symlink_to("/var/jb/usr/libexec/sftp-server")
+                if f"/bin/{sh_name}" not in all_paths:
+                    (overlay / "bin" / sh_name).symlink_to("/var/jb/usr/bin/bash")
+            (overlay / "usr/libexec").mkdir(parents=True, exist_ok=True)
+            if "/usr/libexec/sftp-server" not in all_paths:
+                (overlay / "usr/libexec/sftp-server").symlink_to("/var/jb/usr/libexec/sftp-server")
 
-            re_path = mnt_new / "usr/local/bin/restored_external"
-            if re_path.is_file():
-                re_path.unlink()
+            (overlay / "usr/local/bin").mkdir(parents=True, exist_ok=True)
+            for dst_name, src_bin in (
+                ("restored_external", local_init),
+                ("ssh_rd_init", local_init),
+                *( [("rd_reset_apfs", local_reset)] if local_reset is not None else [] ),
+            ):
+                dst_p = overlay / "usr/local/bin" / dst_name
+                shutil.copy2(src_bin, dst_p)
+                os.chmod(dst_p, 0o755)
 
-            shutil.copy2(local_init, re_path)
-            os.chmod(re_path, 0o755)
-            init_dst = mnt_new / "usr/local/bin/ssh_rd_init"
-            shutil.copy2(local_init, init_dst)
-            os.chmod(init_dst, 0o755)
-            if local_reset is not None:
-                rst_dst = mnt_new / "usr/local/bin/rd_reset_apfs"
-                shutil.copy2(local_reset, rst_dst)
-                os.chmod(rst_dst, 0o755)
-        finally:
-            detach_dmg(mnt_new)
+            for dp, _dns, fns in os.walk(overlay, followlinks=False):
+                dp_p = Path(dp)
+                rel_d = dp_p.relative_to(overlay).as_posix()
+                if rel_d == "private/var/jb/var/root":
+                    os.chmod(dp_p, 0o700)
+                else:
+                    dm = os.lstat(dp_p).st_mode & 0o7777
+                    os.chmod(dp_p, (dm & ~0o022) | 0o755)
+                for fn in fns:
+                    fp = dp_p / fn
+                    if fp.is_symlink():
+                        continue
+                    rel_f = fp.relative_to(overlay).as_posix()
+                    if rel_f.endswith("etc/master.passwd"):
+                        os.chmod(fp, 0o600)
+                    else:
+                        fm = os.lstat(fp).st_mode & 0o7777
+                        os.chmod(fp, (fm & ~0o022) | 0o444)
+
+            subprocess.run([apfs_tool, str(dmg), "-q", "addall", "-O", "0:0", str(overlay), "/"], check=True)
+            subprocess.run([apfs_tool, str(dmg), "-q", "verify"], check=True)
 
         rd_im4p = pyimg4.IM4P(fourcc="rdsk", payload=dmg.read_bytes())
         out_rd.parent.mkdir(parents=True, exist_ok=True)

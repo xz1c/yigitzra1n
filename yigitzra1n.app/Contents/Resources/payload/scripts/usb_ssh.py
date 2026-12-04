@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+def find_free_port(start: int = 2230) -> int:
+    for port in range(start, start + 100):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex(("127.0.0.1", port)) != 0:
+                return port
+    return start
+
+def detect_target_udid() -> str:
+    if not shutil.which("idevice_id") or not shutil.which("ideviceinfo"):
+        return ""
+    try:
+        out = subprocess.check_output(["idevice_id", "-l"], text=True, stderr=subprocess.DEVNULL, timeout=3.0)
+    except Exception:
+        return ""
+    for line in out.splitlines():
+        uid = line.strip()
+        if not uid or uid.startswith(("SSHRD", "ffffffff")):
+            continue
+        try:
+            ptype = subprocess.check_output(
+                ["ideviceinfo", "-u", uid, "-k", "ProductType"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            ).strip()
+            if ptype == "iPhone8,1":
+                return uid
+        except Exception:
+            continue
+    return ""
+
+@contextmanager
+def open_usb_ssh(host: str = "127.0.0.1", explicit_port: int = 0, password: str = "alpine", wait_tries: int = 12):
+    for req in ("sshpass", "ssh"):
+        if not shutil.which(req):
+            raise RuntimeError(f"Missing required tool: {req}")
+
+    is_local = host in ("127.0.0.1", "localhost")
+    port = explicit_port if explicit_port > 0 else (find_free_port() if is_local else 22)
+    iproxy_proc = None
+    master_proc = None
+    cm_dir = tempfile.mkdtemp(prefix="ygssh_", dir="/tmp")
+    cm_sock = os.path.join(cm_dir, "s")
+
+    def base_opts(p: int) -> list[str]:
+        return [
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR",
+            "-o", "PubkeyAuthentication=no",
+            "-o", "PreferredAuthentications=password",
+            "-o", "ConnectTimeout=4",
+            "-p", str(p),
+        ]
+
+    def ssh_opts(p: int) -> list[str]:
+        return [
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR",
+            "-o", "PubkeyAuthentication=no",
+            "-o", "PreferredAuthentications=password",
+            "-o", "ControlMaster=no",
+            "-o", f"ControlPath={cm_sock}",
+            "-o", "ConnectTimeout=4",
+            "-p", str(p),
+        ]
+
+    try:
+        if is_local and explicit_port == 0 and shutil.which("iproxy"):
+            udid = detect_target_udid()
+            cmd = ["iproxy"]
+            if udid:
+                cmd += ["-u", udid]
+            help_txt = subprocess.run(["iproxy", "--help"], capture_output=True, text=True).stdout
+            if "LOCAL_PORT:DEVICE_PORT" in help_txt:
+                cmd.append(f"{port}:22")
+            else:
+                cmd += [str(port), "22"]
+            iproxy_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+
+        ready = False
+        for _ in range(wait_tries):
+            if os.path.exists(cm_sock):
+                try:
+                    os.unlink(cm_sock)
+                except OSError:
+                    pass
+            master_proc = subprocess.Popen(
+                [
+                    "sshpass", "-p", password, "ssh",
+                    "-M", "-N",
+                    "-o", "ControlPersist=no",
+                    "-o", f"ControlPath={cm_sock}",
+                    *base_opts(port),
+                    f"root@{host}",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            deadline = time.time() + 6.0
+            while time.time() < deadline:
+                if os.path.exists(cm_sock):
+                    chk = subprocess.run(
+                        ["ssh", "-O", "check", "-o", f"ControlPath={cm_sock}", "-p", str(port), f"root@{host}"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=3.0,
+                    )
+                    if chk.returncode == 0:
+                        ready = True
+                        break
+                if master_proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+            if ready:
+                break
+            if master_proc.poll() is None:
+                master_proc.terminate()
+                try:
+                    master_proc.wait(timeout=2.0)
+                except Exception:
+                    master_proc.kill()
+            master_proc = None
+            time.sleep(1.5)
+
+        if not ready:
+            raise RuntimeError("Could not connect to iOS SSH over USB. Boot into iOS 16 and keep USB connected.")
+
+        yield host, port, password, ssh_opts(port)
+    finally:
+        try:
+            if os.path.exists(cm_sock):
+                subprocess.run(
+                    ["ssh", "-O", "exit", "-o", f"ControlPath={cm_sock}", "-p", str(port), f"root@{host}"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                )
+        except Exception:
+            pass
+        if master_proc is not None and master_proc.poll() is None:
+            master_proc.terminate()
+            try:
+                master_proc.wait(timeout=2.0)
+            except Exception:
+                master_proc.kill()
+        shutil.rmtree(cm_dir, ignore_errors=True)
+        if iproxy_proc is not None:
+            iproxy_proc.terminate()
+            try:
+                iproxy_proc.wait(timeout=2.0)
+            except Exception:
+                iproxy_proc.kill()

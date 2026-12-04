@@ -24,6 +24,7 @@ from usb_ssh import open_usb_ssh
 DOMAIN_SALT = b"yigitzra1n:one-way-anon-client:v1"
 
 def derive_client_id() -> str:
+    raw_hw = ""
     try:
         out = subprocess.check_output(
             ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
@@ -31,14 +32,25 @@ def derive_client_id() -> str:
             stderr=subprocess.DEVNULL,
             timeout=1.5,
         )
+        m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(
+            r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out
+        )
+        if m:
+            raw_hw = m.group(1).strip()
     except Exception:
+        pass
+    if not raw_hw:
+        for mid_p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                val = Path(mid_p).read_text(encoding="utf-8", errors="ignore").strip()
+                if val:
+                    raw_hw = val
+                    break
+            except Exception:
+                pass
+    if not raw_hw:
         return ""
-    m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(
-        r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out
-    )
-    if not m or not m.group(1).strip():
-        return ""
-    return hashlib.pbkdf2_hmac("sha256", m.group(1).strip().encode("utf-8"), DOMAIN_SALT, 200_000).hex()[:16]
+    return hashlib.pbkdf2_hmac("sha256", raw_hw.encode("utf-8"), DOMAIN_SALT, 200_000).hex()[:16]
 
 def summarize_ips(path: Path) -> dict:
     raw = path.read_text(encoding="utf-8", errors="replace")
@@ -179,7 +191,14 @@ def main() -> int:
                     zf.write(fp, arcname=fp.name)
 
             zip_bytes = zip_path.read_bytes()
-            host_os = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()
+            host_os = ""
+            if platform.system() == "Darwin":
+                try:
+                    host_os = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()
+                except Exception:
+                    host_os = ""
+            if not host_os:
+                host_os = platform.platform()
             top_sum = summaries[-1]["summary"][:200] if summaries else ""
             soc = summaries[-1]["soc"] if summaries else ""
 

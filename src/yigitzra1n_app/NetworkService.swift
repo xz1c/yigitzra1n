@@ -61,12 +61,12 @@ final class NetworkService {
         }.resume()
     }
 
-    func fetchMessages(clientId: String, completion: @escaping (Result<[TelemetryMessage], Error>) -> Void) {
+    func fetchMessages(clientId: String, completion: @escaping (Result<([ChatItem], String), Error>) -> Void) {
         var req = URLRequest(url: messagesURL)
         req.httpMethod = "POST"
         req.timeoutInterval = 12
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["client_id": clientId]
+        let body: [String: Any] = ["client_id": clientId, "limit": 80]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         URLSession.shared.dataTask(with: req) { data, resp, err in
@@ -81,26 +81,50 @@ final class NetworkService {
             }
             do {
                 let parsed = try JSONDecoder().decode(TelemetryMessagesResponse.self, from: data)
-                completion(.success(parsed.messages ?? []))
+                let dname = (parsed.displayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let items = parsed.items {
+                    completion(.success((items, dname)))
+                    return
+                }
+                var fallback: [ChatItem] = []
+                for m in (parsed.messages ?? []) {
+                    if let b = m.body?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+                        fallback.append(ChatItem(uid: "u-\(m.id)", msgId: m.id, sender: "user", text: b, ts: m.ts, readTs: 0, context: m.context, senderName: m.senderName))
+                    }
+                    if let r = m.reply?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+                        let rts = (m.replyTs ?? 0) > 0 ? (m.replyTs ?? m.ts) : m.ts
+                        fallback.append(ChatItem(uid: "d-\(m.id)", msgId: m.id, sender: "dev", text: r, ts: rts, readTs: m.replyReadTs, context: "dev_chat", senderName: "Yigit"))
+                    }
+                }
+                fallback.sort { a, b in
+                    if a.ts != b.ts { return a.ts < b.ts }
+                    if a.msgId != b.msgId { return a.msgId < b.msgId }
+                    return !a.isDev && b.isDev
+                }
+                completion(.success((fallback, dname)))
             } catch {
                 completion(.failure(error))
             }
         }.resume()
     }
 
-    func sendMessage(clientId: String, text: String, iosVersion: String, board: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    func sendMessage(clientId: String, text: String, iosVersion: String, board: String, senderName: String = "", completion: @escaping (Result<Void, Error>) -> Void) {
         var req = URLRequest(url: messageURL)
         req.httpMethod = "POST"
         req.timeoutInterval = 12
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "client_id": clientId,
-            "message": String(text.prefix(600)),
+            "message": String(text.prefix(1500)),
             "context": "ios_app",
             "host_arch": board,
             "host_os": "iOS \(iosVersion)",
             "tool_version": "app-\(YIGITZRA1N_APP_VERSION)"
         ]
+        let cleanName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty {
+            payload["sender_name"] = String(cleanName.prefix(40))
+        }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
         URLSession.shared.dataTask(with: req) { data, resp, err in

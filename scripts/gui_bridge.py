@@ -1,0 +1,809 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import base64
+import errno
+import hashlib
+import json
+import mimetypes
+import os
+import pty
+import queue
+import re
+import secrets
+import select
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Za-z0-9]")
+TELEMETRY_MSG_URL = os.environ.get("YIGITZRA1N_MESSAGE_URL", "https://telemetry.yigitz.com/v1/message")
+TELEMETRY_MSGS_URL = os.environ.get("YIGITZRA1N_MESSAGES_URL", "https://telemetry.yigitz.com/v1/messages")
+
+ALLOWED_CMDS = {
+    "doctor",
+    "prepare",
+    "install",
+    "boot",
+    "patch",
+    "install-app",
+    "sideload",
+    "panic-check",
+    "panic-send",
+    "export-block",
+    "import-block",
+    "ssh-ramdisk",
+    "uninstall",
+    "update",
+    "clean",
+}
+
+def host_os_label() -> str:
+    if sys.platform == "darwin":
+        try:
+            v = subprocess.check_output(["sw_vers", "-productVersion"], text=True, stderr=subprocess.DEVNULL, timeout=1.5).strip()
+            return v or "macOS"
+        except Exception:
+            return "macOS"
+    os_rel = Path("/etc/os-release")
+    if os_rel.is_file():
+        for ln in os_rel.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if ln.startswith("PRETTY_NAME="):
+                return ln.split("=", 1)[1].strip().strip('"')[:44]
+    return os.uname().sysname
+
+def derive_client_id() -> str:
+    raw_hw = ""
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+            )
+            m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(
+                r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out
+            )
+            if m:
+                raw_hw = m.group(1).strip()
+        except Exception:
+            pass
+    if not raw_hw:
+        for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                val = Path(p).read_text(encoding="utf-8", errors="ignore").strip()
+                if val:
+                    raw_hw = val
+                    break
+            except Exception:
+                pass
+    if not raw_hw:
+        return ""
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        raw_hw.encode("utf-8"),
+        b"yigitzra1n:one-way-anon-client:v1",
+        200_000,
+    ).hex()[:16]
+
+def sender_name_path() -> Path:
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return cfg / "yigitzra1n" / "sender_name"
+
+def load_sender_name() -> str:
+    p = sender_name_path()
+    if p.is_file():
+        return p.read_text(encoding="utf-8", errors="ignore").strip()[:40]
+    return ""
+
+def save_sender_name(name: str) -> None:
+    p = sender_name_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(name.strip()[:40] + "\n", encoding="utf-8")
+
+def find_tool(root_dir: Path, name: str) -> str:
+    extra_dirs: list[Path] = []
+    if sys.platform == "darwin":
+        extra_dirs = [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin")]
+    else:
+        arch = os.uname().machine
+        extra_dirs = [
+            root_dir / f"tools/host_bin/linux-{arch}",
+            root_dir / "tools/host_bin/linux-x86_64",
+            Path("/usr/local/bin"),
+            Path("/usr/bin"),
+        ]
+    for d in extra_dirs:
+        c = d / name
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+    return shutil.which(name) or ""
+
+def probe_usb_device(root_dir: Path) -> dict:
+    irec = find_tool(root_dir, "irecovery")
+    if irec:
+        try:
+            r = subprocess.run([irec, "-q"], capture_output=True, text=True, timeout=1.2)
+            if r.returncode == 0 and r.stdout.strip():
+                kv: dict[str, str] = {}
+                for ln in r.stdout.splitlines():
+                    if ":" in ln:
+                        k, v = ln.split(":", 1)
+                        kv[k.strip().upper()] = v.strip()
+                mode = kv.get("MODE", "")
+                if mode:
+                    cpid = kv.get("CPID", "")
+                    ecid = kv.get("ECID", "")
+                    prod = kv.get("PRODUCT", "") or kv.get("NAME", "")
+                    board = kv.get("MODEL", "")
+                    pwnd = kv.get("PWND", "")
+                    return {
+                        "connected": True,
+                        "mode": mode,
+                        "pwnd": pwnd,
+                        "cpid": cpid,
+                        "ecid": ecid,
+                        "product": prod,
+                        "board": board,
+                        "ios_version": "",
+                        "supported": cpid.lower() in ("0x8003", "0x8000", ""),
+                    }
+        except Exception:
+            pass
+
+    idev_id = find_tool(root_dir, "idevice_id")
+    idev_info = find_tool(root_dir, "ideviceinfo")
+    if idev_id:
+        try:
+            r = subprocess.run([idev_id, "-l"], capture_output=True, text=True, timeout=1.2)
+            udids = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+            if udids:
+                udid = udids[0]
+                if "SSHRD" in udid or udid.startswith("ffffffff"):
+                    return {
+                        "connected": True,
+                        "mode": "SSH RamDisk",
+                        "pwnd": "",
+                        "cpid": "",
+                        "ecid": "",
+                        "product": "iPhone 6s",
+                        "board": "",
+                        "ios_version": "RamDisk",
+                        "supported": True,
+                    }
+                info: dict[str, str] = {}
+                if idev_info:
+                    ri = subprocess.run([idev_info, "-u", udid], capture_output=True, text=True, timeout=1.8)
+                    if ri.returncode == 0:
+                        for ln in ri.stdout.splitlines():
+                            if ":" in ln:
+                                k, v = ln.split(":", 1)
+                                info[k.strip()] = v.strip()
+                prod = info.get("ProductType", "")
+                ios_v = info.get("ProductVersion", "")
+                board = info.get("HardwareModel", "")
+                ecid = info.get("UniqueChipID", "")
+                name = info.get("DeviceName", "")
+                return {
+                    "connected": True,
+                    "mode": "Normal",
+                    "pwnd": "",
+                    "cpid": "",
+                    "ecid": ecid,
+                    "product": prod or name or "iOS Device",
+                    "board": board,
+                    "ios_version": ios_v,
+                    "device_name": name,
+                    "supported": (prod == "iPhone8,1") or (not prod),
+                }
+        except Exception:
+            pass
+
+    return {
+        "connected": False,
+        "mode": "Disconnected",
+        "pwnd": "",
+        "cpid": "",
+        "ecid": "",
+        "product": "",
+        "board": "",
+        "ios_version": "",
+        "supported": True,
+    }
+
+def read_version(root_dir: Path) -> str:
+    vf = root_dir / "VERSION"
+    if vf.is_file():
+        return vf.read_text(encoding="utf-8", errors="ignore").strip() or "3.0"
+    return "3.0"
+
+def compute_workspace_status(root_dir: Path) -> dict:
+    build_dir = root_dir / "build"
+    ipsw_dir = root_dir / "ipsw"
+    ipsws = [p.name for p in ipsw_dir.glob("*.ipsw") if not p.name.endswith(".part")] if ipsw_dir.is_dir() else []
+    has_hybrid = (build_dir / "hybrid_ipsw/098-68805-067.dmg").is_file()
+    has_kc = (build_dir / "kernelcache.release.n71.im4p").is_file()
+    block_dir = build_dir / "engine/block"
+    blocks = sorted([p.name for p in block_dir.glob("*.bin")]) if block_dir.is_dir() else []
+    state_file = build_dir / ".install_state"
+    install_state = state_file.read_text(encoding="utf-8", errors="ignore").strip() if state_file.is_file() else ""
+    return {
+        "version": read_version(root_dir),
+        "platform": "macOS" if sys.platform == "darwin" else "Linux",
+        "arch": os.uname().machine,
+        "host_os": host_os_label(),
+        "root_dir": str(root_dir),
+        "client_id": derive_client_id(),
+        "sender_name": load_sender_name(),
+        "ipsw_count": len(ipsws),
+        "ipsw_ready": len(ipsws) >= 3,
+        "prepare_ready": has_hybrid and has_kc,
+        "boot_blocks": blocks,
+        "has_boot_block": len(blocks) > 0,
+        "install_state": install_state,
+    }
+
+class BridgeState:
+    def __init__(self, root_dir: Path, token: str, port: int) -> None:
+        self.root_dir = root_dir
+        self.token = token
+        self.port = port
+        self.lock = threading.Lock()
+        self.proc: subprocess.Popen | None = None
+        self.master_fd: int | None = None
+        self.running_cmd: str = ""
+        self.run_id: int = 0
+        self.log_lines: list[dict] = []
+        self.sse_clients: list[queue.Queue] = []
+        self.askpass_event = threading.Event()
+        self.askpass_lock = threading.Lock()
+        self.askpass_result: str | None = None
+        self.askpass_pending: bool = False
+        self.askpass_prompt: str = ""
+        self.shim_dir = Path(tempfile.mkdtemp(prefix="yigitz_gui_shim_"))
+        self._setup_sudo_shim()
+
+    def _setup_sudo_shim(self) -> None:
+        askpass = self.shim_dir / "askpass.sh"
+        if sys.platform == "darwin":
+            askpass.write_text(
+                "#!/usr/bin/env bash\n"
+                'osascript -e \'Tell application "System Events" to display dialog "yigitzra1n requires administrator privileges to continue." default answer "" with hidden answer with title "yigitzra1n"\' '
+                '-e \'text returned of result\' 2>/dev/null\n',
+                encoding="utf-8",
+            )
+        else:
+            askpass.write_text(
+                "#!/usr/bin/env bash\n"
+                "if command -v zenity >/dev/null 2>&1 && [[ -n \"${DISPLAY:-${WAYLAND_DISPLAY:-}}\" ]]; then\n"
+                '  zenity --password --title="yigitzra1n Administrator Password" 2>/dev/null && exit 0\n'
+                "fi\n"
+                "if command -v kdialog >/dev/null 2>&1 && [[ -n \"${DISPLAY:-${WAYLAND_DISPLAY:-}}\" ]]; then\n"
+                '  kdialog --password "yigitzra1n requires administrator privileges:" --title "yigitzra1n" 2>/dev/null && exit 0\n'
+                "fi\n"
+                f'curl -fsS -H "X-Gui-Token: {self.token}" "http://127.0.0.1:{self.port}/api/askpass_wait"\n',
+                encoding="utf-8",
+            )
+        askpass.chmod(0o700)
+
+        real_sudo = shutil.which("sudo") or "/usr/bin/sudo"
+        sudo_shim = self.shim_dir / "sudo"
+        sudo_shim.write_text(
+            "#!/usr/bin/env bash\n"
+            f'export SUDO_ASKPASS="{askpass}"\n'
+            f'exec "{real_sudo}" -A "$@"\n',
+            encoding="utf-8",
+        )
+        sudo_shim.chmod(0o755)
+        self.askpass_path = askpass
+
+    def cleanup(self) -> None:
+        self.stop_command()
+        shutil.rmtree(self.shim_dir, ignore_errors=True)
+
+    def broadcast(self, event_type: str, data: dict) -> None:
+        payload = {"type": event_type, "ts": int(time.time()), **data}
+        with self.lock:
+            if event_type == "log":
+                self.log_lines.append(payload)
+                if len(self.log_lines) > 1500:
+                    self.log_lines = self.log_lines[-1000:]
+            dead = []
+            for q in self.sse_clients:
+                try:
+                    q.put_nowait(payload)
+                except queue.Full:
+                    dead.append(q)
+            for q in dead:
+                if q in self.sse_clients:
+                    self.sse_clients.remove(q)
+
+    def start_command(self, cmd: str, extra_args: list[str]) -> tuple[bool, str]:
+        if cmd not in ALLOWED_CMDS:
+            return False, f"Command not allowed: {cmd}"
+        with self.lock:
+            if self.proc is not None and self.proc.poll() is None:
+                return False, f"Already running: {self.running_cmd}"
+            self.run_id += 1
+            cur_id = self.run_id
+            self.running_cmd = cmd
+            self.log_lines = []
+
+        script = self.root_dir / "yigitzra1n.sh"
+        argv = ["bash", str(script), cmd, *extra_args]
+        env = os.environ.copy()
+        env["PATH"] = f"{self.shim_dir}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
+        env["SUDO_ASKPASS"] = str(self.askpass_path)
+        env["YIGITZRA1N_NO_UPDATE"] = "1"
+        env["YIGITZRA1N_MSG_CHECKED"] = "1"
+        env["TERM"] = "xterm-256color"
+
+        master_fd, slave_fd = pty.openpty()
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(self.root_dir),
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+
+        with self.lock:
+            self.proc = proc
+            self.master_fd = master_fd
+
+        self.broadcast("started", {"run_id": cur_id, "command": cmd, "args": extra_args})
+        t = threading.Thread(target=self._pump_pty, args=(cur_id, proc, master_fd, cmd), daemon=True)
+        t.start()
+        return True, "ok"
+
+    def _pump_pty(self, run_id: int, proc: subprocess.Popen, master_fd: int, cmd: str) -> None:
+        buf = ""
+        try:
+            while True:
+                r, _, _ = select.select([master_fd], [], [], 0.2)
+                if not r:
+                    if proc.poll() is not None:
+                        break
+                    continue
+                try:
+                    chunk = os.read(master_fd, 4096)
+                except OSError as e:
+                    if e.errno == errno.EIO:
+                        break
+                    raise
+                if not chunk:
+                    break
+                txt = ANSI_RE.sub("", chunk.decode("utf-8", errors="replace"))
+                txt = txt.replace("\r\n", "\n")
+                for ch in txt:
+                    if ch == "\n":
+                        self.broadcast("log", {"run_id": run_id, "line": buf, "replace": False})
+                        buf = ""
+                    elif ch == "\r":
+                        if buf.strip():
+                            self.broadcast("log", {"run_id": run_id, "line": buf, "replace": True})
+                        buf = ""
+                    else:
+                        buf += ch
+            if buf.strip():
+                self.broadcast("log", {"run_id": run_id, "line": buf, "replace": False})
+        finally:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+            rc = proc.wait()
+            with self.lock:
+                if self.proc is proc:
+                    self.proc = None
+                    self.master_fd = None
+                    self.running_cmd = ""
+            self.broadcast("finished", {"run_id": run_id, "command": cmd, "exit_code": rc})
+
+    def send_stdin(self, text: str) -> bool:
+        with self.lock:
+            fd = self.master_fd
+            if fd is None or self.proc is None or self.proc.poll() is not None:
+                return False
+        try:
+            os.write(fd, text.encode("utf-8"))
+            return True
+        except OSError:
+            return False
+
+    def stop_command(self) -> bool:
+        with self.lock:
+            proc = self.proc
+        if proc is None or proc.poll() is not None:
+            return False
+        try:
+            os.killpg(proc.pid, signal.SIGINT)
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        return True
+
+    def request_askpass(self, prompt: str) -> str | None:
+        with self.askpass_lock:
+            self.askpass_event.clear()
+            self.askpass_result = None
+            self.askpass_pending = True
+            self.askpass_prompt = prompt
+            self.broadcast("askpass", {"prompt": prompt})
+            self.askpass_event.wait(timeout=120.0)
+            res = self.askpass_result
+            self.askpass_result = None
+            self.askpass_pending = False
+            return res
+
+    def resolve_askpass(self, password: str | None) -> None:
+        self.askpass_result = password
+        self.askpass_event.set()
+
+def make_handler(state: BridgeState, ui_dir: Path):
+    class GuiHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def _check_token(self, qs: dict[str, list[str]]) -> bool:
+            hdr = self.headers.get("X-Gui-Token", "")
+            qtok = (qs.get("token") or [""])[0]
+            return secrets.compare_digest(hdr, state.token) or secrets.compare_digest(qtok, state.token)
+
+        def _send_json(self, code: int, obj: dict) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self, max_len: int = 16384) -> dict | None:
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_length"})
+                return None
+            if n < 0 or n > max_len:
+                self._send_json(400, {"error": "payload_size"})
+                return None
+            raw = self.rfile.read(n) if n > 0 else b"{}"
+            try:
+                val = json.loads(raw.decode("utf-8"))
+                return val if isinstance(val, dict) else {}
+            except Exception:
+                self._send_json(400, {"error": "invalid_json"})
+                return None
+
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if path == "/" or path == "/index.html":
+                if not self._check_token(qs):
+                    self._send_json(403, {"error": "forbidden"})
+                    return
+                html = (ui_dir / "index.html").read_text(encoding="utf-8")
+                html = html.replace("__GUI_TOKEN__", state.token)
+                raw = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path.startswith("/assets/"):
+                rel = path[len("/assets/"):]
+                if ".." in rel or "/" in rel:
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                fp = ui_dir / rel
+                if not fp.is_file():
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                ctype = mimetypes.guess_type(str(fp))[0] or "application/octet-stream"
+                raw = fp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if not self._check_token(qs):
+                self._send_json(403, {"error": "forbidden"})
+                return
+
+            if path == "/api/status":
+                st = compute_workspace_status(state.root_dir)
+                with state.lock:
+                    st["running_cmd"] = state.running_cmd
+                    st["run_id"] = state.run_id
+                    st["askpass_pending"] = state.askpass_pending
+                self._send_json(200, st)
+                return
+
+            if path == "/api/device":
+                self._send_json(200, probe_usb_device(state.root_dir))
+                return
+
+            if path == "/api/askpass_wait":
+                pw = state.request_askpass("yigitzra1n requires administrator privileges:")
+                if pw is None:
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                raw = (pw + "\n").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path == "/api/stream":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                q: queue.Queue = queue.Queue(maxsize=400)
+                with state.lock:
+                    hist = list(state.log_lines[-200:])
+                    state.sse_clients.append(q)
+                try:
+                    for h in hist:
+                        self.wfile.write(f"data: {json.dumps(h)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            item = q.get(timeout=15.0)
+                            self.wfile.write(f"data: {json.dumps(item)}\n\n".encode("utf-8"))
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": ping\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    with state.lock:
+                        if q in state.sse_clients:
+                            state.sse_clients.remove(q)
+                return
+
+            self._send_json(404, {"error": "not_found"})
+
+        def do_POST(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            if not self._check_token(qs):
+                self._send_json(403, {"error": "forbidden"})
+                return
+
+            data = self._read_json()
+            if data is None:
+                return
+
+            if path == "/api/run":
+                cmd = str(data.get("command") or "").strip()
+                raw_args = data.get("args") or []
+                args = [str(a) for a in raw_args if isinstance(a, (str, int, float))]
+                ok, msg = state.start_command(cmd, args)
+                self._send_json(200 if ok else 409, {"ok": ok, "error": "" if ok else msg})
+                return
+
+            if path == "/api/stdin":
+                text = str(data.get("text") or "")
+                ok = state.send_stdin(text)
+                self._send_json(200 if ok else 409, {"ok": ok})
+                return
+
+            if path == "/api/stop":
+                ok = state.stop_command()
+                self._send_json(200, {"ok": ok})
+                return
+
+            if path == "/api/askpass_submit":
+                if data.get("cancelled"):
+                    state.resolve_askpass(None)
+                else:
+                    state.resolve_askpass(str(data.get("password") or ""))
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/pick_file":
+                ext = str(data.get("ext") or "ipa").strip().lstrip(".")
+                picked = ""
+                if sys.platform == "darwin":
+                    try:
+                        r = subprocess.run(
+                            [
+                                "osascript",
+                                "-e",
+                                f'POSIX path of (choose file of type {{"{ext}"}} with prompt "Select .{ext} file")',
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                        )
+                        if r.returncode == 0:
+                            picked = r.stdout.strip()
+                    except Exception:
+                        pass
+                else:
+                    if shutil.which("zenity"):
+                        try:
+                            r = subprocess.run(
+                                ["zenity", "--file-selection", f"--file-filter=*.{ext}"],
+                                capture_output=True,
+                                text=True,
+                                timeout=60,
+                            )
+                            if r.returncode == 0:
+                                picked = r.stdout.strip()
+                        except Exception:
+                            pass
+                self._send_json(200, {"ok": True, "path": picked})
+                return
+
+            if path == "/api/open_folder":
+                target = str(state.root_dir)
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif shutil.which("xdg-open"):
+                    subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/sender_name":
+                nm = str(data.get("name") or "").strip()[:40]
+                save_sender_name(nm)
+                self._send_json(200, {"ok": True, "sender_name": nm})
+                return
+
+            if path == "/api/messages":
+                cid = derive_client_id()
+                if not cid:
+                    self._send_json(400, {"ok": False, "error": "Could not derive client_id"})
+                    return
+                req_obj = {"client_id": cid, "limit": 80}
+                if data.get("peek"):
+                    req_obj["peek"] = True
+                try:
+                    req = urllib.request.Request(
+                        TELEMETRY_MSGS_URL,
+                        data=json.dumps(req_obj).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "User-Agent": f"yigitzra1n-gui/{read_version(state.root_dir)}",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        body = json.loads(resp.read().decode("utf-8"))
+                    dname = (body.get("display_name") or "").strip()
+                    saved = load_sender_name()
+                    if not saved and dname:
+                        save_sender_name(dname)
+                        saved = dname
+                    body["client_id"] = cid
+                    body["sender_name"] = saved
+                    self._send_json(200, body)
+                except urllib.error.HTTPError as e:
+                    self._send_json(e.code, {"ok": False, "error": f"HTTP {e.code}"})
+                except Exception as exc:
+                    self._send_json(502, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/message":
+                cid = derive_client_id()
+                if not cid:
+                    self._send_json(400, {"ok": False, "error": "Could not derive client_id"})
+                    return
+                txt = str(data.get("message") or "").strip()
+                if len(txt) < 2:
+                    self._send_json(400, {"ok": False, "error": "Message must be at least 2 characters"})
+                    return
+                sname = str(data.get("sender_name") or "").strip()[:40]
+                if sname:
+                    save_sender_name(sname)
+                else:
+                    sname = load_sender_name()
+                payload = {
+                    "client_id": cid,
+                    "message": txt[:1500],
+                    "context": "gui",
+                    "host_arch": os.uname().machine[:24],
+                    "host_os": host_os_label()[:48],
+                    "tool_version": f"gui-{read_version(state.root_dir)}"[:32],
+                }
+                if sname:
+                    payload["sender_name"] = sname
+                try:
+                    req = urllib.request.Request(
+                        TELEMETRY_MSG_URL,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "User-Agent": f"yigitzra1n-gui/{read_version(state.root_dir)}",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=12) as resp:
+                        body = json.loads(resp.read().decode("utf-8"))
+                    self._send_json(201, body)
+                except urllib.error.HTTPError as e:
+                    detail = ""
+                    try:
+                        detail = e.read().decode("utf-8", errors="ignore")
+                    except Exception:
+                        pass
+                    self._send_json(e.code, {"ok": False, "error": detail or f"HTTP {e.code}"})
+                except Exception as exc:
+                    self._send_json(502, {"ok": False, "error": str(exc)})
+                return
+
+            self._send_json(404, {"error": "not_found"})
+
+    return GuiHandler
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--port", type=int, default=0)
+    args = ap.parse_args()
+
+    root_dir = Path(args.root).resolve()
+    ui_dir = root_dir / "gui/ui"
+    token = secrets.token_urlsafe(24)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", args.port))
+    bound_port = sock.getsockname()[1]
+    sock.close()
+
+    state = BridgeState(root_dir, token, bound_port)
+    server = ThreadingHTTPServer(("127.0.0.1", bound_port), make_handler(state, ui_dir))
+    server.daemon_threads = True
+
+    def _on_term(_signum, _frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
+
+    print(f"READY {bound_port} {token}", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    finally:
+        state.cleanup()
+        server.server_close()
+
+if __name__ == "__main__":
+    main()

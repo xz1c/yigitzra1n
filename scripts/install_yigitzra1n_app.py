@@ -24,23 +24,35 @@ from patch_thermal_plist import patch_thermal_bytes
 from usb_ssh import open_usb_ssh
 
 def derive_mac_client_id() -> str:
-    try:
-        out = subprocess.check_output(
-            ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-            timeout=2.0,
-        )
-    except Exception:
-        return ""
-    m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(
-        r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out
-    )
-    if not m:
+    if os.uname().sysname == "Darwin":
+        try:
+            out = subprocess.check_output(
+                ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+            m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(
+                r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out
+            )
+            raw_id = m.group(1).strip() if m else ""
+        except Exception:
+            raw_id = ""
+    else:
+        raw_id = ""
+        for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                val = Path(p).read_text(encoding="utf-8", errors="ignore").strip()
+                if val:
+                    raw_id = val
+                    break
+            except Exception:
+                pass
+    if not raw_id:
         return ""
     return hashlib.pbkdf2_hmac(
         "sha256",
-        m.group(1).strip().encode("utf-8"),
+        raw_id.encode("utf-8"),
         b"yigitzra1n:one-way-anon-client:v1",
         200_000,
     ).hex()[:16]
@@ -183,17 +195,33 @@ def main() -> None:
                 sb_out = Path(td) / "SpringBoard.patched"
                 sb_ent = Path(td) / "sb.ent.plist"
                 sb_in.write_bytes(sb_raw)
-                ent_r = subprocess.run(
-                    ["codesign", "-d", "--entitlements", "-", "--xml", str(sb_in)],
-                    capture_output=True,
-                )
                 inject_dylib(str(sb_in), "/usr/lib/libyigitzra1n_sb.dylib", str(sb_out), weak=True)
-                cs_cmd = ["codesign", "-f", "-s", "-", "-i", "com.apple.springboard"]
-                if ent_r.stdout.strip():
-                    sb_ent.write_bytes(ent_r.stdout)
-                    cs_cmd += ["--entitlements", str(sb_ent)]
-                cs_cmd.append(str(sb_out))
-                subprocess.run(cs_cmd, check=True)
+                if os.uname().sysname == "Darwin":
+                    ent_r = subprocess.run(
+                        ["codesign", "-d", "--entitlements", "-", "--xml", str(sb_in)],
+                        capture_output=True,
+                    )
+                    cs_cmd = ["codesign", "-f", "-s", "-", "-i", "com.apple.springboard"]
+                    if ent_r.stdout.strip():
+                        sb_ent.write_bytes(ent_r.stdout)
+                        cs_cmd += ["--entitlements", str(sb_ent)]
+                    cs_cmd.append(str(sb_out))
+                    subprocess.run(cs_cmd, check=True)
+                else:
+                    arch_dir = root / f"tools/host_bin/linux-{os.uname().machine}"
+                    ldid_bin = next(
+                        (str(c) for c in (arch_dir / "ldid", root / "tools/host_bin/linux-x86_64/ldid") if c.is_file()),
+                        shutil.which("ldid") or "ldid",
+                    )
+                    ent_r = subprocess.run([ldid_bin, "-e", str(sb_in)], capture_output=True)
+                    cs_cmd = [ldid_bin, "-Icom.apple.springboard"]
+                    if ent_r.returncode == 0 and b"<plist" in ent_r.stdout:
+                        sb_ent.write_bytes(ent_r.stdout)
+                        cs_cmd.append(f"-S{sb_ent}")
+                    else:
+                        cs_cmd.append("-S")
+                    cs_cmd.extend(["-Hsha256", str(sb_out)])
+                    subprocess.run(cs_cmd, check=True)
                 patched_sb = sb_out.read_bytes()
             sh("cat > /System/Library/CoreServices/SpringBoard.app/SpringBoard.new", stdin_data=patched_sb)
             sh(

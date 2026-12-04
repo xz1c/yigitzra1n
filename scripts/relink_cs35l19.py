@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
 import base64
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -933,7 +935,10 @@ def verify_output(out_path: str, sym_map: dict, mode: str = None):
         dc_seg = seg_by_name["__CS35_DC"]
         d_seg = seg_by_name["__CS35_DATA"]
 
-    res = subprocess.run(["otool", "-l", out_path], capture_output=True, text=True)
+    otool_bin = shutil.which("otool") or shutil.which("llvm-otool")
+    if not otool_bin:
+        raise RuntimeError("Neither otool nor llvm-otool found")
+    res = subprocess.run([otool_bin, "-l", out_path], capture_output=True, text=True)
     assert res.returncode == 0, f"otool -l failed: {res.stderr}"
     if mode == "newseg":
         assert "__CS35_TEXT" in res.stdout and "__CS35_DATA" in res.stdout

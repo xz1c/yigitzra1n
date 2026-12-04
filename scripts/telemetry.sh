@@ -40,6 +40,42 @@ telemetry_effective_version() {
   printf '%s' "$ver"
 }
 
+telemetry_host_os() {
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    sw_vers -productVersion 2>/dev/null || echo "macOS"
+    return 0
+  fi
+  if [[ -r /etc/os-release ]]; then
+    local pname=""
+    pname="$(awk -F= '/^PRETTY_NAME=/{gsub(/^"|"$/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)"
+    if [[ -n "$pname" ]]; then
+      printf '%s' "${pname:0:44}"
+      return 0
+    fi
+  fi
+  uname -s 2>/dev/null || echo "Linux"
+}
+
+telemetry_profile_name_file() {
+  printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/yigitzra1n/sender_name"
+}
+
+telemetry_get_saved_name() {
+  local nf=""
+  nf="$(telemetry_profile_name_file)"
+  if [[ -f "$nf" ]]; then
+    tr -d '\r\n' < "$nf" 2>/dev/null | cut -c1-40 || true
+  fi
+}
+
+telemetry_save_name() {
+  local nm="${1:-}"
+  local nf=""
+  nf="$(telemetry_profile_name_file)"
+  mkdir -p "$(dirname "$nf")" 2>/dev/null || true
+  printf '%s\n' "${nm:0:40}" > "$nf" 2>/dev/null || true
+}
+
 telemetry_send() {
   local event="${1:-install_fail}"
   local command_name="${2:-unknown}"
@@ -64,19 +100,20 @@ telemetry_send() {
   local host_os=""
   local host_arch=""
   local tool_ver=""
-  host_os="$(sw_vers -productVersion 2>/dev/null || uname -s 2>/dev/null || true)"
+  host_os="$(telemetry_host_os)"
   host_arch="$(uname -m 2>/dev/null || true)"
   tool_ver="$(telemetry_effective_version)"
 
   local payload=""
   payload="$(python3 - "$event" "$command_name" "$step" "$source_file" "$line" "$exit_code" "$reason" "$error_msg" "$host_arch" "$host_os" "$tool_ver" <<'PY' 2>/dev/null || true
-import hashlib, json, re, subprocess, sys
+import hashlib, json, os, re, subprocess, sys
 
 DOMAIN_SALT = b"yigitzra1n:one-way-anon-client:v1"
 PBKDF2_ROUNDS = 200_000
 TRUNC_HEX_LEN = 16
 
 def derive_irreversible_client_id() -> str:
+    raw_hw = ""
     try:
         out = subprocess.check_output(
             ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
@@ -84,14 +121,23 @@ def derive_irreversible_client_id() -> str:
             stderr=subprocess.DEVNULL,
             timeout=1.5,
         )
+        m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(
+            r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out
+        )
+        if m:
+            raw_hw = m.group(1).strip()
     except Exception:
-        return ""
-    m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out)
-    if not m:
-        m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
-    if not m:
-        return ""
-    raw_hw = m.group(1).strip()
+        pass
+    if not raw_hw:
+        for mid_p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                if os.path.isfile(mid_p):
+                    val = open(mid_p, "r", encoding="utf-8", errors="ignore").read().strip()
+                    if val:
+                        raw_hw = val
+                        break
+            except Exception:
+                pass
     if not raw_hw:
         return ""
     digest = hashlib.pbkdf2_hmac(
@@ -256,6 +302,7 @@ DOMAIN_SALT = b"yigitzra1n:one-way-anon-client:v1"
 PBKDF2_ROUNDS = 200_000
 TRUNC_HEX_LEN = 16
 
+raw_hw = ""
 try:
     out = subprocess.check_output(
         ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
@@ -263,21 +310,32 @@ try:
         stderr=subprocess.DEVNULL,
         timeout=1.5,
     )
+    m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
+    if m:
+        raw_hw = m.group(1).strip()
 except Exception:
-    out = ""
-m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
-if m:
-    raw_hw = m.group(1).strip()
-    if raw_hw:
-        digest = hashlib.pbkdf2_hmac("sha256", raw_hw.encode("utf-8"), DOMAIN_SALT, PBKDF2_ROUNDS).hex()[:TRUNC_HEX_LEN]
-        del raw_hw
-        print(digest)
+    pass
+if not raw_hw:
+    for mid_p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            with open(mid_p, "r", encoding="utf-8", errors="ignore") as f:
+                val = f.read().strip()
+                if val:
+                    raw_hw = val
+                    break
+        except Exception:
+            pass
+if raw_hw:
+    digest = hashlib.pbkdf2_hmac("sha256", raw_hw.encode("utf-8"), DOMAIN_SALT, PBKDF2_ROUNDS).hex()[:TRUNC_HEX_LEN]
+    del raw_hw
+    print(digest)
 PY
 }
 
 telemetry_send_message() {
   local msg_text="${1:-}"
   local context="${2:-cli}"
+  local sender_name="${3:-}"
 
   command -v curl >/dev/null 2>&1 || { echo "[ERROR] curl is required to send messages." >&2; return 1; }
   command -v python3 >/dev/null 2>&1 || { echo "[ERROR] python3 is required to send messages." >&2; return 1; }
@@ -285,31 +343,40 @@ telemetry_send_message() {
   local cid=""
   cid="$(telemetry_derive_client_id)"
   if [[ -z "$cid" ]]; then
-    echo "[ERROR] Could not derive anonymous client_id on this Mac." >&2
+    echo "[ERROR] Could not derive anonymous client_id on this machine." >&2
     return 1
   fi
 
+  if [[ -n "$sender_name" ]]; then
+    telemetry_save_name "$sender_name"
+  else
+    sender_name="$(telemetry_get_saved_name)"
+  fi
+
   local host_os="" host_arch="" tool_ver=""
-  host_os="$(sw_vers -productVersion 2>/dev/null || uname -s 2>/dev/null || true)"
+  host_os="$(telemetry_host_os)"
   host_arch="$(uname -m 2>/dev/null || true)"
   tool_ver="$(telemetry_effective_version)"
 
   local payload=""
-  payload="$(python3 - "$cid" "$msg_text" "$context" "$host_arch" "$host_os" "$tool_ver" <<'PY'
+  payload="$(python3 - "$cid" "$msg_text" "$context" "$host_arch" "$host_os" "$tool_ver" "$sender_name" <<'PY'
 import json, sys
 
-cid, msg, ctx, arch, os_ver, ver = sys.argv[1:7]
+cid, msg, ctx, arch, os_ver, ver, sname = sys.argv[1:8]
 msg = msg.strip()
 if len(msg) < 2:
     sys.exit(2)
-print(json.dumps({
+obj = {
     "client_id": cid,
-    "message": msg[:600],
+    "message": msg[:1500],
     "context": ctx[:24],
     "host_arch": arch[:24],
-    "host_os": os_ver[:32],
+    "host_os": os_ver[:48],
     "tool_version": ver[:32],
-}))
+}
+if sname.strip():
+    obj["sender_name"] = sname.strip()[:40]
+print(json.dumps(obj))
 PY
 )" || {
     echo "[ERROR] Message must be at least 2 characters." >&2
@@ -333,8 +400,8 @@ PY
 
   case "$http_code" in
     200|201)
-      echo "[+] Message sent! I read all messages — check for a reply anytime with:"
-      echo "    ./yigitzra1n.sh messages"
+      echo "[+] Message sent! Check your conversation anytime with:"
+      echo "    yigitzra1n messages"
       return 0
       ;;
     429)
@@ -372,14 +439,14 @@ telemetry_fetch_messages() {
   local cid=""
   cid="$(telemetry_derive_client_id)"
   if [[ -z "$cid" ]]; then
-    echo "[ERROR] Could not derive anonymous client_id on this Mac." >&2
+    echo "[ERROR] Could not derive anonymous client_id on this machine." >&2
     return 1
   fi
 
   local payload=""
   payload="$(python3 - "$cid" <<'PY'
 import json, sys
-print(json.dumps({"client_id": sys.argv[1]}))
+print(json.dumps({"client_id": sys.argv[1], "limit": 50}))
 PY
 )"
 
@@ -407,39 +474,68 @@ PY
     return 1
   fi
 
-  python3 - "$resp_body" <<'PY'
+  python3 - "$resp_body" "$cid" <<'PY'
 import datetime, json, sys
 
 data = json.loads(sys.argv[1])
-msgs = data.get("messages") or []
-if not msgs:
-    print("[*] No messages sent from this Mac yet.")
-    print("    Send one anytime with: ./yigitzra1n.sh message")
+cid = sys.argv[2]
+dname = (data.get("display_name") or "").strip()
+items = data.get("items")
+if not isinstance(items, list):
+    items = []
+    for m in (data.get("messages") or []):
+        body = (m.get("body") or "").strip()
+        rep = (m.get("reply") or "").strip()
+        ts = int(m.get("ts") or 0)
+        rts = int(m.get("reply_ts") or 0) or ts
+        if body:
+            items.append({"sender": "user", "text": body, "ts": ts, "context": m.get("context") or "cli"})
+        if rep:
+            items.append({"sender": "dev", "text": rep, "ts": rts, "context": "dev_chat"})
+    items.sort(key=lambda x: x["ts"])
+
+if not items:
+    print(f"[*] No messages yet (ID: {cid}).")
+    print("    Start a conversation anytime with: yigitzra1n message \"hello\"")
     sys.exit(0)
 
-print(f"=== Your Messages ({len(msgs)}) ===")
-for idx, m in enumerate(msgs, 1):
-    ts = datetime.datetime.fromtimestamp(int(m.get("ts", 0))).strftime("%Y-%m-%d %H:%M")
-    ctx = m.get("context") or "cli"
-    body = (m.get("body") or "").strip()
-    rep = (m.get("reply") or "").strip()
-    if not body and rep:
-        rts = int(m.get("reply_ts") or m.get("ts") or 0)
-        rts_s = datetime.datetime.fromtimestamp(rts).strftime("%Y-%m-%d %H:%M") if rts else ts
-        print(f"\n[{idx}] ({rts_s}) Developer Notice from Yigit:")
-        print(f"    {rep}")
+hdr = f"=== yigitzra1n Chat ({len(items)} messages · ID: {cid}"
+if dname:
+    hdr += f" · {dname}"
+hdr += ") ==="
+print(hdr)
+
+last_day = ""
+for it in items:
+    ts = int(it.get("ts") or 0)
+    dt = datetime.datetime.fromtimestamp(ts) if ts else None
+    day_s = dt.strftime("%Y-%m-%d") if dt else ""
+    time_s = dt.strftime("%H:%M") if dt else "--:--"
+    if day_s and day_s != last_day:
+        last_day = day_s
+        print(f"\n--- {day_s} ---")
+    sender = it.get("sender")
+    text = (it.get("text") or "").strip()
+    if sender == "dev":
+        print(f"  [{time_s}] Yigit:")
     else:
-        print(f"\n[{idx}] ({ts} · {ctx}) You:")
-        print(f"    {body}")
-        if rep:
-            rts = int(m.get("reply_ts") or 0)
-            rts_s = datetime.datetime.fromtimestamp(rts).strftime("%Y-%m-%d %H:%M") if rts else ""
-            hdr = f"Reply from Yigit ({rts_s}):" if rts_s else "Reply from Yigit:"
-            print(f"    -> {hdr}")
-            print(f"       {rep}")
-        else:
-            print("    -> (no reply yet)")
+        ctx = it.get("context") or "cli"
+        tag = f" ({ctx})" if ctx and ctx != "cli" else ""
+        who = dname or "You"
+        print(f"  [{time_s}] {who}{tag}:")
+    for ln in text.splitlines():
+        print(f"      {ln}")
+print("")
 PY
+
+  if [[ -t 0 ]]; then
+    printf "Reply to Yigit (optional — type message & Enter, or Enter to exit): "
+    local quick_reply=""
+    IFS= read -r quick_reply || true
+    if [[ -n "${quick_reply//[[:space:]]/}" ]]; then
+      telemetry_send_message "$quick_reply" "cli" || true
+    fi
+  fi
 }
 
 telemetry_check_unread_messages() {
@@ -486,25 +582,25 @@ try:
 except Exception:
     sys.exit(10)
 
-msgs = [m for m in (data.get("messages") or []) if (m.get("reply") or "").strip()]
-if not msgs:
+dev_items = [it for it in (data.get("items") or []) if it.get("sender") == "dev" and (it.get("text") or "").strip()]
+if not dev_items:
+    for m in (data.get("messages") or []):
+        rep = (m.get("reply") or "").strip()
+        if rep:
+            dev_items.append({"ts": int(m.get("reply_ts") or m.get("ts") or 0), "text": rep})
+if not dev_items:
     sys.exit(10)
 
 print("")
 print("======================================================================")
-print("  MESSAGE FROM YIGIT (yigitzra1n developer)")
+print("  NEW MESSAGE FROM YIGIT (yigitzra1n developer)")
 print("======================================================================")
-for m in msgs:
-    rts = int(m.get("reply_ts") or m.get("ts") or 0)
+for it in dev_items:
+    rts = int(it.get("ts") or 0)
     rts_s = datetime.datetime.fromtimestamp(rts).strftime("%Y-%m-%d %H:%M") if rts else ""
-    body = (m.get("body") or "").strip()
-    rep = (m.get("reply") or "").strip()
     if rts_s:
         print(f"  [{rts_s}]")
-    if body:
-        short_body = body if len(body) <= 80 else body[:77] + "..."
-        print(f"  Re your message: \"{short_body}\"")
-    for line in rep.splitlines():
+    for line in (it.get("text") or "").splitlines():
         print(f"  {line}")
     print("----------------------------------------------------------------------")
 PY
@@ -516,14 +612,14 @@ PY
   [[ "$has_unread" -eq 1 ]] || return 0
 
   if [[ -t 0 ]]; then
-    printf "  Reply to Yigit (optional — type reply & press Enter, or Enter to continue): "
+    printf "  Reply to Yigit (optional — type reply & Enter, or Enter to continue): "
     local dev_reply=""
     IFS= read -r dev_reply || true
     if [[ -n "${dev_reply//[[:space:]]/}" ]]; then
       telemetry_send_message "$dev_reply" "dev_reply" || true
     fi
   else
-    echo "  Reply anytime with: ./yigitzra1n.sh message <your reply>"
+    echo "  Read full chat / reply anytime with: yigitzra1n messages"
   fi
   echo "======================================================================"
   echo ""

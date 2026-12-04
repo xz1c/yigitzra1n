@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
 import ctypes
 import errno
 import hashlib
 import os
+import platform
 import pty
 import re
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -32,12 +35,31 @@ DEFAULT_BOOTARGS_VERBOSE = "rd=disk0s1s1 wdt=-1 -v wlan.dk=0 v3.internal=1 wlan.
 SSH_RAMDISK_BOOTARGS = "rd=md0 -v wdt=-1"
 
 def load_libusb():
-    for cand in ("/opt/homebrew/lib/libusb-1.0.dylib", "/usr/local/lib/libusb-1.0.dylib"):
-        if os.path.isfile(cand):
+    cands = (
+        (
+            "/opt/homebrew/lib/libusb-1.0.dylib",
+            "/usr/local/lib/libusb-1.0.dylib",
+        )
+        if platform.system() == "Darwin"
+        else (
+            "/usr/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib/x86_64-linux-gnu/libusb-1.0.so",
+            "/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib/libusb-1.0.so.0",
+            "/usr/local/lib/libusb-1.0.so.0",
+            "libusb-1.0.so.0",
+        )
+    )
+    for cand in cands:
+        if "/" in cand and not os.path.exists(cand):
+            continue
+        try:
             lib = ctypes.CDLL(cand)
             break
+        except OSError:
+            continue
     else:
-        raise RuntimeError("libusb-1.0.dylib not found (install via: brew install libusb)")
+        raise RuntimeError("libusb-1.0 library not found (install libusb)")
     lib.libusb_init.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
     lib.libusb_init.restype = ctypes.c_int
     lib.libusb_exit.argtypes = [ctypes.c_void_p]
@@ -63,10 +85,10 @@ def load_libusb():
     return lib
 
 def find_irecovery() -> str:
-    for cand in ("/opt/homebrew/bin/irecovery", "/usr/local/bin/irecovery", shutil.which("irecovery") or ""):
+    for cand in (shutil.which("irecovery") or "", "/opt/homebrew/bin/irecovery", "/usr/local/bin/irecovery", "/usr/bin/irecovery"):
         if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
-    raise RuntimeError("irecovery not found (install via: brew install libirecovery)")
+    raise RuntimeError("irecovery not found")
 
 def repair_local_api_if_needed() -> int:
     LOCAL_API_DIR.mkdir(parents=True, exist_ok=True)
@@ -117,16 +139,19 @@ def ensure_local_server() -> None:
     if probe_local_server(expected_size):
         return
 
-    r = subprocess.run(["lsof", "-ti", ":8765"], capture_output=True, text=True)
-    for pid_s in r.stdout.split():
-        if not pid_s.isdigit():
-            continue
-        ps = subprocess.run(["ps", "-p", pid_s, "-o", "command="], capture_output=True, text=True)
-        if "local_server.py" in ps.stdout:
-            try:
-                os.kill(int(pid_s), signal.SIGTERM)
-            except OSError:
-                pass
+    if shutil.which("lsof"):
+        r = subprocess.run(["lsof", "-ti", ":8765"], capture_output=True, text=True)
+        for pid_s in r.stdout.split():
+            if not pid_s.isdigit():
+                continue
+            ps = subprocess.run(["ps", "-p", pid_s, "-o", "command="], capture_output=True, text=True)
+            if "local_server.py" in ps.stdout:
+                try:
+                    os.kill(int(pid_s), signal.SIGTERM)
+                except OSError:
+                    pass
+    else:
+        subprocess.run(["pkill", "-f", "local_server.py"], capture_output=True)
     time.sleep(0.3)
 
     print("[*] Starting local firmware metadata server (127.0.0.1:8765)...", flush=True)
@@ -353,7 +378,8 @@ def check_and_pwn_dfu(force: bool = False) -> None:
 
 def enter_pongo(ipsw_dir: Path, block_path: Path, ssh_ramdisk: bool = False) -> None:
     env = os.environ.copy()
-    env["DYLD_INSERT_LIBRARIES"] = str(FAST_DNS)
+    if platform.system() == "Darwin" and FAST_DNS.is_file():
+        env["DYLD_INSERT_LIBRARIES"] = str(FAST_DNS)
     blk_flag = "--load-shcblock" if "shcblock" in block_path.name.lower() else "--load-pteblock"
     if ssh_ramdisk:
         ramdisk_bin = ENGINE_DIR / "bin/engine_ramdisk"
@@ -572,8 +598,9 @@ def main() -> None:
         pongo_drain(libusb, dev)
 
         is_samsung = (_DETECTED_CPID == "0x8000") or (os.environ.get("YIGITZRA1N_DEVICE_SOC") == "samsung_0x8000")
-        boot_manifest_hash = _normalize_boot_hash(args.boot_manifest_hash or os.environ.get("YIGITZRA1N_BOOT_MANIFEST_HASH", ""))
-        if not boot_manifest_hash:
+        explicit_boot_hash = _normalize_boot_hash(args.boot_manifest_hash or os.environ.get("YIGITZRA1N_BOOT_MANIFEST_HASH", ""))
+        boot_manifest_hash = explicit_boot_hash
+        if not boot_manifest_hash and args.ibec_sep:
             hash_file = _pick_device_file(ENGINE_DIR / "image4", ["*boot-manifest-hash.hex"], ecid_dec)
             if hash_file.is_file():
                 boot_manifest_hash = _normalize_boot_hash(hash_file.read_text(errors="ignore"))
@@ -621,6 +648,12 @@ def main() -> None:
             sep_img = pyimg4.IMG4(sep_img4_path.read_bytes())
             manifest_bytes = sep_img.im4m.output()
             manifest_hash = hashlib.sha1(manifest_bytes).digest()
+            if boot_manifest_hash and not explicit_boot_hash and boot_manifest_hash == manifest_hash.hex().upper():
+                print(
+                    "[WARN] Cached boot-manifest-hash matches signed-SEP IM4M (not Preboot active UUID); ignoring stale hash.",
+                    flush=True,
+                )
+                boot_manifest_hash = ""
             sep_img.im4p.fourcc = "rsep"
             rsep_bytes = sep_img.output()
 

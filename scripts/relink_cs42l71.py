@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
 import base64
 import bisect
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -1686,7 +1688,10 @@ def verify_output(out_path, smap):
     segs = info["segs"]
     syms, _ = load_symtab(out, info["symtab"])
 
-    res = subprocess.run(["otool", "-l", out_path], capture_output=True, text=True)
+    otool_bin = shutil.which("otool") or shutil.which("llvm-otool")
+    if not otool_bin:
+        raise RuntimeError("Neither otool nor llvm-otool found")
+    res = subprocess.run([otool_bin, "-l", out_path], capture_output=True, text=True)
     if res.returncode != 0:
         raise AssertionError(f"otool -l failed: {res.stderr}")
 

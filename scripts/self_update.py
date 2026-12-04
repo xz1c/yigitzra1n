@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
 import hashlib
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
@@ -40,6 +42,8 @@ EXIT_UPDATED = 10
 def has_working_git() -> bool:
     if not shutil.which("git"):
         return False
+    if platform.system() != "Darwin":
+        return True
     try:
         r = subprocess.run(
             ["xcode-select", "-p"],
@@ -199,6 +203,10 @@ def update_git_repo(
 
     dirty_r = run_cmd(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root, timeout=5)
     if dirty_r.returncode == 0 and dirty_r.stdout.strip():
+        if not force:
+            if explicit or check_only:
+                print("[*] Skipping auto-update: local repository modifications detected.")
+            return EXIT_OK
         run_cmd(["git", "reset", "--hard", "HEAD"], cwd=root, timeout=10)
 
     print(f"[*] Updating yigitzra1n from GitHub ({local_sha[:7]} -> {fetch_sha[:7]})...")

@@ -1,8 +1,39 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
+import platform
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def _ldid_bin() -> str:
+    return shutil.which("ldid") or str(ROOT_DIR / "tools/host_bin/linux-x86_64/ldid")
+
+
+def _extract_entitlements(path: Path) -> bytes:
+    if platform.system() == "Darwin":
+        return subprocess.check_output(
+            ["codesign", "-d", "--entitlements", "-", "--xml", str(path)],
+            stderr=subprocess.DEVNULL,
+        )
+    r = subprocess.run([_ldid_bin(), "-e", str(path)], capture_output=True)
+    return r.stdout if r.returncode == 0 else b""
+
+
+def _sign_adhoc(path: Path, bundle_id: str, ent_path: Path | None) -> None:
+    if platform.system() == "Darwin":
+        cmd = ["codesign", "-f", "-s", "-", "-i", bundle_id]
+        if ent_path is not None:
+            cmd.extend(["--entitlements", str(ent_path)])
+        cmd.append(str(path))
+        subprocess.run(cmd, check=True, capture_output=True)
+    else:
+        cmd = [_ldid_bin(), f"-I{bundle_id}", f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(path)]
+        subprocess.run(cmd, check=True, capture_output=True)
 
 PATCH_OFFSET = 0x0A034
 ORIG_BYTES = bytes.fromhex("40010034")
@@ -19,10 +50,7 @@ def main() -> None:
     inp = Path(args.inp)
     out = Path(args.out)
 
-    ent_xml = subprocess.check_output(
-        ["codesign", "-d", "--entitlements", "-", "--xml", str(inp)],
-        stderr=subprocess.DEVNULL,
-    )
+    ent_xml = _extract_entitlements(inp)
 
     buf = bytearray(inp.read_bytes())
     cur = bytes(buf[PATCH_OFFSET : PATCH_OFFSET + len(ORIG_BYTES)])
@@ -42,16 +70,15 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(buf)
 
-    sign_cmd = ["codesign", "-f", "-s", "-", "-i", "com.apple.watchdogd"]
+    tmp_dir = ROOT_DIR / "build/.tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
     ent_path = None
     try:
         if ent_xml.strip():
-            with tempfile.NamedTemporaryFile(suffix=".ent.plist", delete=False) as tf:
+            with tempfile.NamedTemporaryFile(suffix=".ent.plist", delete=False, dir=tmp_dir) as tf:
                 tf.write(ent_xml)
                 ent_path = Path(tf.name)
-            sign_cmd.extend(["--entitlements", str(ent_path)])
-        sign_cmd.append(str(out))
-        subprocess.run(sign_cmd, check=True, capture_output=True)
+        _sign_adhoc(out, "com.apple.watchdogd", ent_path)
     finally:
         if ent_path is not None:
             ent_path.unlink(missing_ok=True)

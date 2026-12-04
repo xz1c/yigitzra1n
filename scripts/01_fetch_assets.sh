@@ -108,21 +108,49 @@ resolve_or_fetch_ipsw "iPhone 8 (16.7.16)" "$IPSW_IP8_16716_GLOB" "$IPSW_IP8_167
 
 echo "=== [2/3] Checking / Downloading Upstream A9 Boot & Restore Runtime ==="
 FETCH_STEP="FETCH_ENGINE"
-if ! find "$ENGINE_DIR/raw" -type f -name "turdus_merula" 2>/dev/null | grep -q .; then
-  ARCHIVE="$ENGINE_DIR/$ENGINE_ARCHIVE_NAME"
+HOST_OS="$(uname -s)"
+HOST_ARCH="$(uname -m)"
+SEL_ENGINE_ARCHIVE="${ENGINE_ARCHIVE_NAME}"
+SEL_ENGINE_URL="${ENGINE_URL}"
+if [[ "$HOST_OS" == "Linux" ]]; then
+  if [[ "$HOST_ARCH" == "x86_64" ]]; then
+    SEL_ENGINE_ARCHIVE="${ENGINE_LINUX_X86_64_ARCHIVE_NAME:-runtime_v1.3_1fc7203b_linux-amd64.tar.gz}"
+    SEL_ENGINE_URL="${ENGINE_LINUX_X86_64_URL:?ENGINE_LINUX_X86_64_URL not set}"
+  else
+    echo "[ERROR] Unsupported Linux arch for upstream engine: $HOST_ARCH" >&2
+    exit 1
+  fi
+fi
+
+NEED_ENGINE_EXTRACT=0
+RAW_MAIN="$(find "$ENGINE_DIR/raw" -type f -name "turdus_merula" 2>/dev/null | head -n 1 || true)"
+if [[ -z "$RAW_MAIN" ]]; then
+  NEED_ENGINE_EXTRACT=1
+elif [[ "$HOST_OS" == "Linux" ]] && ! file "$RAW_MAIN" 2>/dev/null | grep -qi "ELF"; then
+  echo "[*] Cached upstream runtime is non-Linux binary; replacing with Linux x86_64 build..."
+  NEED_ENGINE_EXTRACT=1
+elif [[ "$HOST_OS" == "Darwin" ]] && ! file "$RAW_MAIN" 2>/dev/null | grep -qi "Mach-O"; then
+  echo "[*] Cached upstream runtime is non-macOS binary; replacing with macOS build..."
+  NEED_ENGINE_EXTRACT=1
+fi
+
+if [[ "$NEED_ENGINE_EXTRACT" -eq 1 ]]; then
+  ARCHIVE="$ENGINE_DIR/$SEL_ENGINE_ARCHIVE"
   if [[ ! -f "$ARCHIVE" ]]; then
     if [[ "$SKIP_DOWNLOAD" -eq 1 ]]; then
       echo "[ERROR] Upstream runtime archive missing at $ARCHIVE and --skip-download is set." >&2
       exit 1
     fi
-    echo "[*] Downloading upstream A9 boot/restore runtime..."
-    fetch_with_resume "$ENGINE_URL" "${ARCHIVE}.part" "Upstream A9 runtime"
+    echo "[*] Downloading upstream A9 boot/restore runtime ($HOST_OS/$HOST_ARCH)..."
+    fetch_with_resume "$SEL_ENGINE_URL" "${ARCHIVE}.part" "Upstream A9 runtime"
     mv "${ARCHIVE}.part" "$ARCHIVE"
   fi
   rm -rf "$ENGINE_DIR/raw"
   mkdir -p "$ENGINE_DIR/raw"
   tar -xzf "$ARCHIVE" -C "$ENGINE_DIR/raw"
-  /usr/bin/xattr -cr "$ENGINE_DIR/raw" 2>/dev/null || true
+  if [[ "$HOST_OS" == "Darwin" ]]; then
+    /usr/bin/xattr -cr "$ENGINE_DIR/raw" 2>/dev/null || true
+  fi
   find "$ENGINE_DIR/raw" -type f \( -name "turdus_merula" -o -name "turdusra1n" \) -exec chmod +x {} +
   echo "[+] Upstream runtime ready in $ENGINE_DIR/raw"
 else

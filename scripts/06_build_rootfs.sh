@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-if [[ "$(id -u)" -ne 0 ]]; then
+HOST_OS="$(uname -s)"
+if [[ "$HOST_OS" == "Darwin" && "$(id -u)" -ne 0 ]]; then
   echo "[*] Re-running 06_build_rootfs.sh with sudo to preserve RootFS ownership..."
   exec sudo -E bash "$0" "$@"
 fi
@@ -32,7 +33,12 @@ IPSW_1588="$(find_ipsw "$IPSW_6S_1588_GLOB")"
 IPSW_IPAD5="$(find_ipsw "$IPSW_IPAD5_16716_GLOB")"
 IPSW_IP8="$(find_ipsw "$IPSW_IP8_16716_GLOB")"
 
-HOST_BIN_DIR="$ROOT_DIR/tools/host_bin"
+if [[ "$HOST_OS" == "Darwin" ]]; then
+  HOST_BIN_DIR="$ROOT_DIR/tools/host_bin"
+else
+  HOST_BIN_DIR="$ROOT_DIR/tools/host_bin/linux-$(uname -m)"
+  [[ -d "$HOST_BIN_DIR" ]] || HOST_BIN_DIR="$ROOT_DIR/tools/host_bin/linux-x86_64"
+fi
 [[ -d "$HOST_BIN_DIR" ]] || HOST_BIN_DIR="$ROOT_DIR/build/host_bin"
 
 for req in \
@@ -47,6 +53,7 @@ for req in \
   "$BIN_DIR/libn71m_pridefix.dylib" \
   "$BIN_DIR/libn71m_sirifix.dylib" \
   "$BIN_DIR/libn71m_notesfix.dylib" \
+  "$BIN_DIR/libn71m_photosposterfix.dylib" \
   "$BIN_DIR/sleepd_stub" \
   "$BIN_DIR/ios16_sshd_launcher" \
   "$BIN_DIR/yigitzra1n_givemeroot" \
@@ -84,7 +91,11 @@ if (( STAGE_AVAIL_GB < 14 )); then
   exit 1
 fi
 TMP_WORK="$(mktemp -d "$STAGE_ROOT/yigitzra1n_rootfs.XXXXXX")"
-TMP_MNT="$(mktemp -d /private/tmp/yigitzra1n_mnt.XXXXXX)"
+if [[ "$HOST_OS" == "Darwin" ]]; then
+  TMP_MNT="$(mktemp -d /private/tmp/yigitzra1n_mnt.XXXXXX)"
+else
+  TMP_MNT="$(mktemp -d "$STAGE_ROOT/yigitzra1n_mnt.XXXXXX")"
+fi
 MNT_R16="$TMP_MNT/mnt_r16"
 MNT_SYS="$TMP_MNT/mnt_sys"
 MNT_APP="$TMP_MNT/mnt_app"
@@ -315,6 +326,18 @@ IFS='|' read -r I15_OS _ _ <<< "$(resolve_ipsw_dmgs "$IPSW_1588")"
 IFS='|' read -r IP8_OS IP8_SYS IP8_APP <<< "$(resolve_ipsw_dmgs "$IPSW_IP8")"
 
 mkdir -p "$TMP_WORK/dmgs"
+
+if [[ "$HOST_OS" != "Darwin" ]]; then
+  OUT_DMG="$HYBRID_DIR/098-68805-067.dmg"
+  "$VENV_PY" "$ROOT_DIR/scripts/linux_build_rootfs.py" \
+    --root "$ROOT_DIR" --build-dir "$BUILD_DIR" --hybrid-dir "$HYBRID_DIR" \
+    --bin-dir "$BIN_DIR" --host-bin-dir "$HOST_BIN_DIR" \
+    --procursus-dir "$PROCURSUS_DIR" --venv-py "$VENV_PY" \
+    --work-dir "$TMP_WORK" \
+    --ipsw-1588 "$IPSW_1588" --ipsw-ipad5 "$IPSW_IPAD5" --ipsw-ip8 "$IPSW_IP8" \
+    --ipad-os "$IPAD_OS" --ipad-sys "$IPAD_SYS" --ipad-app "$IPAD_APP" \
+    --i15-os "$I15_OS" --ip8-os "$IP8_OS" --ip8-sys "$IP8_SYS" --ip8-app "$IP8_APP"
+else
 
 echo "=== [3/7] Creating Writable Hybrid RootFS Sparseimage (8.5 GB) & Merging iPad 5 Cryptexes ==="
 extract_zip_entry "$IPSW_IPAD5" "$IPAD_OS" "$TMP_WORK/dmgs/ipad5_os.dmg" "iPad 5 RootFS ($IPAD_OS)"
@@ -658,6 +681,7 @@ cp -f "$BIN_DIR/libn71m_tipsmodel.dylib" "$MNT_R16/usr/lib/libn71m_tipsmodel.dyl
 cp -f "$BIN_DIR/libn71m_pridefix.dylib" "$MNT_R16/usr/lib/libn71m_pridefix.dylib"
 cp -f "$BIN_DIR/libn71m_sirifix.dylib" "$MNT_R16/usr/lib/libn71m_sirifix.dylib"
 cp -f "$BIN_DIR/libn71m_notesfix.dylib" "$MNT_R16/usr/lib/libn71m_notesfix.dylib"
+cp -f "$BIN_DIR/libn71m_photosposterfix.dylib" "$MNT_R16/usr/lib/libn71m_photosposterfix.dylib"
 if [[ -f "$BIN_DIR/libyigitzra1n_sb.dylib" ]]; then
   cp -f "$BIN_DIR/libyigitzra1n_sb.dylib" "$MNT_R16/usr/lib/libyigitzra1n_sb.dylib"
   chown root:wheel "$MNT_R16/usr/lib/libyigitzra1n_sb.dylib"
@@ -671,7 +695,8 @@ chown root:wheel \
   "$MNT_R16/usr/lib/libn71m_tipsmodel.dylib" \
   "$MNT_R16/usr/lib/libn71m_pridefix.dylib" \
   "$MNT_R16/usr/lib/libn71m_sirifix.dylib" \
-  "$MNT_R16/usr/lib/libn71m_notesfix.dylib"
+  "$MNT_R16/usr/lib/libn71m_notesfix.dylib" \
+  "$MNT_R16/usr/lib/libn71m_photosposterfix.dylib"
 chmod 755 \
   "$MNT_R16/usr/local/libexec/sn2400_charger_daemon" \
   "$MNT_R16/usr/local/libexec/ios16_sshd_launcher" \
@@ -680,7 +705,8 @@ chmod 755 \
   "$MNT_R16/usr/lib/libn71m_tipsmodel.dylib" \
   "$MNT_R16/usr/lib/libn71m_pridefix.dylib" \
   "$MNT_R16/usr/lib/libn71m_sirifix.dylib" \
-  "$MNT_R16/usr/lib/libn71m_notesfix.dylib"
+  "$MNT_R16/usr/lib/libn71m_notesfix.dylib" \
+  "$MNT_R16/usr/lib/libn71m_photosposterfix.dylib"
 
 "$VENV_PY" "$ROOT_DIR/scripts/build_statusbar_overrides.py" \
   --carrier yigitzra1n \
@@ -745,9 +771,13 @@ patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/WatchFacesWallpap
 patch_offline_macho "$MNT_R16/var/staged_system_apps/MobileNotes.app/MobileNotes" "MobileNotes.orig" "/usr/lib/libn71m_notesfix.dylib" "com.apple.mobilenotes"
 patch_offline_macho "$MNT_R16/Applications/MobileNotes.app/MobileNotes" "MobileNotes.orig" "/usr/lib/libn71m_notesfix.dylib" "com.apple.mobilenotes"
 patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd" "corespeechd.orig" "/usr/lib/libn71m_sirifix.dylib" "com.apple.corespeechd"
+patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/PhotosUIPrivate.framework/PlugIns/PhotosPosterProvider.appex/PhotosPosterProvider" "PhotosPosterProvider.orig" "/usr/lib/libn71m_photosposterfix.dylib" "com.apple.PhotosUIPrivate.PhotosPosterProvider" "--weak"
 if [[ -f "$MNT_R16/usr/lib/libyigitzra1n_sb.dylib" ]]; then
   patch_offline_macho "$MNT_R16/System/Library/CoreServices/SpringBoard.app/SpringBoard" "SpringBoard.orig" "/usr/lib/libyigitzra1n_sb.dylib" "com.apple.springboard" "--weak"
 fi
+"$VENV_PY" "$ROOT_DIR/scripts/patch_pmu.py" --root-dir "$ROOT_DIR" --write-initial-manifest "$MNT_R16/usr/local/share/yigitzra1n/patches.json"
+chown root:wheel "$MNT_R16/usr/local/share/yigitzra1n/patches.json"
+chmod 644 "$MNT_R16/usr/local/share/yigitzra1n/patches.json"
 
 if [[ -f "$MNT_R16/usr/libexec/backboardd" ]]; then
   echo "  [*] Patching backboardd (UI-sensor bs_map -> bs_compactMap)..."
@@ -970,6 +1000,7 @@ hdiutil convert "$SPARSE" -format UDZO -o "$OUT_DMG"
 rm -f "$SPARSE"
 echo "  [*] Running asr imagescan..."
 asr imagescan --source "$OUT_DMG"
+fi
 
 if [[ -f "$BUILD_DIR/.install_state" ]]; then
   if ls "$BUILD_DIR/engine/block"/*restore-*.bin >/dev/null 2>&1 || ls "$BUILD_DIR/engine/block/archive"/*.prerestore >/dev/null 2>&1; then
@@ -980,7 +1011,8 @@ if [[ -f "$BUILD_DIR/.install_state" ]]; then
 fi
 
 if [[ -n "${SUDO_USER:-}" ]]; then
-  chown -R "${SUDO_USER}:staff" "$HYBRID_DIR" "$SSH_RD_IPSW_DIR" "$BIN_DIR" "$BUILD_DIR/.tmp" 2>/dev/null || true
+  SUDO_GRP="$(id -gn "$SUDO_USER" 2>/dev/null || echo staff)"
+  chown -R "${SUDO_USER}:${SUDO_GRP}" "$HYBRID_DIR" "$SSH_RD_IPSW_DIR" "$BIN_DIR" "$BUILD_DIR/.tmp" 2>/dev/null || true
 fi
 
 echo "[+] Hybrid RootFS & restore directory ready: $HYBRID_DIR"

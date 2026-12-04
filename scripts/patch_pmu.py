@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,21 +12,96 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-import pyimg4
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import usb_ssh
+from inject_dylib import inject_dylib
 from patch_thermal_plist import patch_thermal_bytes
 
 WIFI_ORIG_CBZ = (0x1DB1C94, bytes.fromhex("800000b4"))
 WIFI_ORIG_LDR = (0x1DB1D98, bytes.fromhex("680240f9084140f9"))
 POSM_NULL_GUARD = (0x15EADBC, bytes.fromhex("000100b4"))
 
+PATCH_MANIFEST_REMOTE = "/usr/local/share/yigitzra1n/patches.json"
+PHOTOS_POSTER_BIN = "/System/Library/PrivateFrameworks/PhotosUIPrivate.framework/PlugIns/PhotosPosterProvider.appex/PhotosPosterProvider"
+PHOTOS_POSTER_BAK = "/usr/local/share/backups/PhotosPosterProvider.orig"
+PHOTOS_POSTER_DYLIB = "/usr/lib/libn71m_photosposterfix.dylib"
+PHOTOS_POSTER_BID = "com.apple.PhotosUIPrivate.PhotosPosterProvider"
+
+PATCH_VERSIONS: dict[str, str] = {
+    "pmu_kernel_dt": "2.3.1",
+    "thermal_relief": "1.0",
+    "sshd_launcher": "7.1",
+    "sileo_dpkg_krw0": "1.0",
+    "photos_poster_fix": "1.0",
+}
+
+def _require_pyimg4():
+    import pyimg4
+    return pyimg4
+
+def parse_ver(ver: str) -> tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r"\d+", str(ver or ""))]
+    if not nums:
+        return (0,)
+    while len(nums) > 1 and nums[-1] == 0:
+        nums.pop()
+    return tuple(nums)
+
+def get_installed_patch_version(manifest: dict, name: str) -> str:
+    patches = manifest.get("patches")
+    if not isinstance(patches, dict):
+        return ""
+    entry = patches.get(name)
+    if isinstance(entry, dict):
+        return str(entry.get("version") or "").strip()
+    if isinstance(entry, str):
+        return entry.strip()
+    return ""
+
+def needs_patch(manifest: dict, name: str, force: bool = False) -> tuple[bool, str, str]:
+    target = PATCH_VERSIONS[name]
+    cur = get_installed_patch_version(manifest, name)
+    if force:
+        return True, cur, target
+    if not cur:
+        return True, "", target
+    return parse_ver(cur) < parse_ver(target), cur, target
+
+def read_tool_version(root_dir: Path) -> str:
+    vf = root_dir / "VERSION"
+    if vf.is_file():
+        val = vf.read_text(encoding="utf-8", errors="ignore").strip()
+        if val:
+            return val
+    return "3.0"
+
+def utc_now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+def build_initial_manifest(root_dir: Path) -> dict:
+    now_iso = utc_now_iso()
+    return {
+        "schema": 1,
+        "yigitzra1n_version": read_tool_version(root_dir),
+        "updated_at": now_iso,
+        "patches": {
+            name: {"version": ver, "updated_at": now_iso}
+            for name, ver in PATCH_VERSIONS.items()
+        },
+    }
+
+def write_initial_manifest_file(root_dir: Path, out_path: Path) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    data = build_initial_manifest(root_dir)
+    out_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 def verify_v22_kernel_im4p(path: Path) -> tuple[bytes, str]:
+    pyimg4 = _require_pyimg4()
     raw = path.read_bytes()
     im = pyimg4.IM4P(raw)
     if im.fourcc != "krnl":
@@ -46,6 +123,7 @@ def verify_v22_kernel_im4p(path: Path) -> tuple[bytes, str]:
     return raw, sha256_bytes(dec)
 
 def verify_v22_dt_im4p(path: Path) -> tuple[bytes, str]:
+    pyimg4 = _require_pyimg4()
     raw = path.read_bytes()
     im = pyimg4.IM4P(raw)
     if im.fourcc != "dtre":
@@ -126,6 +204,7 @@ def detect_device_info(host: str, pw: str, opts: list[str]) -> tuple[str, str]:
     return uuid_raw, board
 
 def pack_with_ticket(im4p_bytes: bytes, orig_img4_bytes: bytes, expected_fourcc: str) -> bytes:
+    pyimg4 = _require_pyimg4()
     orig = pyimg4.IMG4(orig_img4_bytes)
     if not orig.im4m:
         raise RuntimeError(f"Original Preboot {expected_fourcc} IMG4 has no IM4M ticket")
@@ -445,154 +524,428 @@ def repair_sileo_dpkg_ssh(
             notes.append("dpkg --audit still reported pending items")
     return notes
 
+def read_patch_manifest_ssh(host: str, pw: str, opts: list[str]) -> tuple[dict, bool]:
+    r = ssh_run(
+        host,
+        pw,
+        opts,
+        f'if [ -f "{PATCH_MANIFEST_REMOTE}" ]; then cat "{PATCH_MANIFEST_REMOTE}"; fi',
+        timeout=15,
+    )
+    if r.returncode != 0 or not r.stdout.strip():
+        return {"schema": 1, "patches": {}}, False
+    try:
+        data = json.loads(r.stdout)
+        if isinstance(data, dict):
+            if not isinstance(data.get("patches"), dict):
+                data["patches"] = {}
+            return data, True
+    except Exception:
+        pass
+    return {"schema": 1, "patches": {}}, False
+
+def write_patch_manifest_ssh(host: str, pw: str, opts: list[str], manifest: dict, root_dir: Path) -> None:
+    out_obj = {
+        "schema": 1,
+        "yigitzra1n_version": read_tool_version(root_dir),
+        "updated_at": utc_now_iso(),
+        "patches": manifest.get("patches", {}),
+    }
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true; mkdir -p /usr/local/share/yigitzra1n", timeout=20)
+    with tempfile.TemporaryDirectory(prefix="yg_pm_") as td:
+        loc = Path(td) / "patches.json"
+        loc.write_text(json.dumps(out_obj, indent=2) + "\n", encoding="utf-8")
+        scp_put(host, pw, opts, loc, f"{PATCH_MANIFEST_REMOTE}.new")
+    r = ssh_run(
+        host,
+        pw,
+        opts,
+        f'chmod 644 "{PATCH_MANIFEST_REMOTE}.new" && '
+        f'chown 0:0 "{PATCH_MANIFEST_REMOTE}.new" && '
+        f'mv -f "{PATCH_MANIFEST_REMOTE}.new" "{PATCH_MANIFEST_REMOTE}" && sync',
+        timeout=20,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"Failed writing {PATCH_MANIFEST_REMOTE}: {r.stderr.strip()}")
+
+def _sign_injected_macho(root_dir: Path, orig_bin: Path, patched_bin: Path, bundle_id: str, td: Path) -> None:
+    ent_file = td / "ent.plist"
+    if os.uname().sysname == "Darwin":
+        ent_r = subprocess.run(
+            ["codesign", "-d", "--entitlements", "-", "--xml", str(orig_bin)],
+            capture_output=True,
+        )
+        cs_cmd = ["codesign", "-f", "-s", "-", "-i", bundle_id]
+        if ent_r.stdout.strip():
+            ent_file.write_bytes(ent_r.stdout)
+            cs_cmd += ["--entitlements", str(ent_file)]
+        cs_cmd.append(str(patched_bin))
+        subprocess.run(cs_cmd, check=True)
+    else:
+        arch_dir = root_dir / f"tools/host_bin/linux-{os.uname().machine}"
+        ldid_bin = next(
+            (str(c) for c in (arch_dir / "ldid", root_dir / "tools/host_bin/linux-x86_64/ldid") if c.is_file()),
+            shutil.which("ldid") or "ldid",
+        )
+        ent_r = subprocess.run([ldid_bin, "-e", str(orig_bin)], capture_output=True)
+        cs_cmd = [ldid_bin, f"-I{bundle_id}"]
+        if ent_r.returncode == 0 and b"<plist" in ent_r.stdout:
+            ent_file.write_bytes(ent_r.stdout)
+            cs_cmd.append(f"-S{ent_file}")
+        else:
+            cs_cmd.append("-S")
+        cs_cmd.extend(["-Hsha256", str(patched_bin)])
+        subprocess.run(cs_cmd, check=True)
+
+def is_photos_poster_fix_installed_ssh(host: str, pw: str, opts: list[str]) -> bool:
+    r = ssh_run(
+        host,
+        pw,
+        opts,
+        f'[ -f "{PHOTOS_POSTER_DYLIB}" ] && '
+        f'[ -f "{PHOTOS_POSTER_BIN}" ] && '
+        f'grep -ao "libn71m_photosposterfix.dylib" "{PHOTOS_POSTER_BIN}" 2>/dev/null | head -n 1 | grep -q "libn71m_photosposterfix.dylib"',
+        timeout=15,
+    )
+    return r.returncode == 0
+
+def apply_photos_poster_fix_ssh(
+    host: str, pw: str, opts: list[str], root_dir: Path, dylib_path: Path
+) -> str:
+    if not dylib_path.is_file():
+        raise RuntimeError(f"Missing Photos poster fix dylib: {dylib_path}")
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true; mkdir -p /usr/lib /usr/local/share/backups", timeout=20)
+    scp_put(host, pw, opts, dylib_path, f"{PHOTOS_POSTER_DYLIB}.new")
+    r_lib = ssh_run(
+        host,
+        pw,
+        opts,
+        f'chmod 755 "{PHOTOS_POSTER_DYLIB}.new" && '
+        f'chown 0:0 "{PHOTOS_POSTER_DYLIB}.new" && '
+        f'mv -f "{PHOTOS_POSTER_DYLIB}.new" "{PHOTOS_POSTER_DYLIB}"',
+        timeout=20,
+    )
+    if r_lib.returncode != 0:
+        raise RuntimeError(f"Failed installing {PHOTOS_POSTER_DYLIB}: {r_lib.stderr.strip()}")
+
+    r_has = ssh_run(host, pw, opts, f'[ -f "{PHOTOS_POSTER_BIN}" ]', timeout=15)
+    if r_has.returncode != 0:
+        return "Installed libn71m_photosposterfix.dylib (PhotosPosterProvider binary not found on device)"
+
+    r_ref = ssh_run(
+        host,
+        pw,
+        opts,
+        f'grep -ao "libn71m_photosposterfix.dylib" "{PHOTOS_POSTER_BIN}" 2>/dev/null | head -n 1',
+        timeout=15,
+    )
+    injected = False
+    if "libn71m_photosposterfix.dylib" not in r_ref.stdout:
+        ssh_run(
+            host,
+            pw,
+            opts,
+            f'[ -f "{PHOTOS_POSTER_BAK}" ] || cp -p "{PHOTOS_POSTER_BIN}" "{PHOTOS_POSTER_BAK}"',
+            timeout=20,
+        )
+        with tempfile.TemporaryDirectory(prefix="yg_pp_") as td_s:
+            td = Path(td_s)
+            bin_in = td / "PhotosPosterProvider"
+            bin_out = td / "PhotosPosterProvider.patched"
+            scp_get(host, pw, opts, PHOTOS_POSTER_BIN, bin_in)
+            inject_dylib(str(bin_in), PHOTOS_POSTER_DYLIB, str(bin_out), weak=True)
+            _sign_injected_macho(root_dir, bin_in, bin_out, PHOTOS_POSTER_BID, td)
+            scp_put(host, pw, opts, bin_out, f"{PHOTOS_POSTER_BIN}.new")
+        r_mv = ssh_run(
+            host,
+            pw,
+            opts,
+            f'chmod 755 "{PHOTOS_POSTER_BIN}.new" && '
+            f'chown 0:0 "{PHOTOS_POSTER_BIN}.new" && '
+            f'mv -f "{PHOTOS_POSTER_BIN}.new" "{PHOTOS_POSTER_BIN}"',
+            timeout=20,
+        )
+        if r_mv.returncode != 0:
+            raise RuntimeError(f"Failed replacing PhotosPosterProvider: {r_mv.stderr.strip()}")
+        injected = True
+
+    ssh_run(host, pw, opts, "killall -9 PhotosPosterProvider PosterBoard 2>/dev/null || true; sync", timeout=20)
+    if injected:
+        return f"Installed {PHOTOS_POSTER_DYLIB} & weak-injected PhotosPosterProvider (backup at {PHOTOS_POSTER_BAK})"
+    return f"Updated {PHOTOS_POSTER_DYLIB} (PhotosPosterProvider already weak-injected)"
+
+def restore_photos_poster_fix_ssh(host: str, pw: str, opts: list[str]) -> bool:
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true", timeout=20)
+    r = ssh_run(
+        host,
+        pw,
+        opts,
+        f'if [ -f "{PHOTOS_POSTER_BAK}" ]; then '
+        f'cp -p "{PHOTOS_POSTER_BAK}" "{PHOTOS_POSTER_BIN}.rest" && '
+        f'chmod 755 "{PHOTOS_POSTER_BIN}.rest" && chown 0:0 "{PHOTOS_POSTER_BIN}.rest" && '
+        f'mv -f "{PHOTOS_POSTER_BIN}.rest" "{PHOTOS_POSTER_BIN}" && '
+        f'rm -f "{PHOTOS_POSTER_DYLIB}" && '
+        f'killall -9 PhotosPosterProvider PosterBoard 2>/dev/null || true; '
+        f'sync; echo RESTORED; fi',
+        timeout=25,
+    )
+    return "RESTORED" in r.stdout
+
+def check_device_needs_kernel(args: argparse.Namespace) -> int:
+    try:
+        with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=15) as (host, _port, pw, opts):
+            manifest, exists = read_patch_manifest_ssh(host, pw, opts)
+            if not exists:
+                return 1
+            need, cur, target = needs_patch(manifest, "pmu_kernel_dt", force=False)
+            if not need:
+                print(f"[=] Device patches.json already has pmu_kernel_dt v{cur} (target v{target}); skipping kernel/DT rebuild.")
+                return 0
+            print(f"[*] Device pmu_kernel_dt needs update ({cur or 'none'} -> v{target}).")
+            return 1
+    except Exception:
+        return 1
+
 def apply_pmu_patch(args: argparse.Namespace) -> None:
     root_dir = Path(args.root_dir)
     backup_root = root_dir / "build/backups"
     launcher_path = Path(args.launcher) if args.launcher else (root_dir / "build/bin/ios16_sshd_launcher")
+    photos_dylib_path = Path(args.photos_dylib) if args.photos_dylib else (root_dir / "build/bin/libn71m_photosposterfix.dylib")
+
     if args.restore:
         print("[1/2] Connecting to booted iOS 16 device over USB SSH...")
         with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=25) as (host, port, pw, opts):
-            print("[2/2] Restoring original Preboot kernelcache, DeviceTree & ThermalMonitor plists...")
+            print("[2/2] Restoring original Preboot kernelcache, DeviceTree, ThermalMonitor & PhotosPosterProvider...")
             restore_preboot(host, pw, opts, backup_root)
             if restore_thermal_ssh(host, pw, opts):
                 print("  [+] Restored original ThermalMonitor plists.")
+            if restore_photos_poster_fix_ssh(host, pw, opts):
+                print("  [+] Restored original PhotosPosterProvider binary.")
+            manifest, exists = read_patch_manifest_ssh(host, pw, opts)
+            if exists:
+                patches = manifest.get("patches", {})
+                for k in ("pmu_kernel_dt", "thermal_relief", "photos_poster_fix"):
+                    patches.pop(k, None)
+                manifest["patches"] = patches
+                write_patch_manifest_ssh(host, pw, opts, manifest, root_dir)
+                print(f"  [+] Updated {PATCH_MANIFEST_REMOTE}")
         return
 
-    kc_im4p_path = Path(args.kc_im4p)
-    dt_map = {
-        "n71map": Path(args.dt_n71map),
-        "n71ap": Path(args.dt_n71ap),
-    }
-
-    print("[1/6] Verifying local AppleD2255PMU + Site5 kernelcache...")
-    kc_im4p_bytes, kc_dec_sha = verify_v22_kernel_im4p(kc_im4p_path)
-    print(f"  [+] Kernelcache OK ({len(kc_im4p_bytes)} B, dec_sha256={kc_dec_sha[:16]})")
-
-    print("[2/6] Connecting to booted iOS 16 device over USB SSH...")
+    print("[1/3] Connecting to booted iOS 16 device over USB SSH & reading patch manifest...")
     with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=25) as (host, port, pw, opts):
-
         uuid, board = detect_device_info(host, pw, opts)
-        dt_im4p_path = dt_map[board]
-        if not dt_im4p_path.is_file():
-            raise RuntimeError(f"Missing DeviceTree for {board}: {dt_im4p_path}")
-        dt_im4p_bytes, dt_dec_sha = verify_v22_dt_im4p(dt_im4p_path)
+        manifest, manifest_exists = read_patch_manifest_ssh(host, pw, opts)
         print(f"  [+] Connected: board={board}, Preboot UUID={uuid}")
-        print(f"  [+] DeviceTree ({board}) OK ({len(dt_im4p_bytes)} B, dec_sha256={dt_dec_sha[:16]})")
+        if manifest_exists:
+            print(f"  [+] Loaded device manifest: {PATCH_MANIFEST_REMOTE}")
+        else:
+            print(f"  [*] No {PATCH_MANIFEST_REMOTE} on device yet — will check/apply patches and initialize manifest.")
 
-        kc_dst = f"/private/preboot/{uuid}/System/Library/Caches/com.apple.kernelcaches/kernelcache"
-        dt_dst = f"/private/preboot/{uuid}/usr/standalone/firmware/devicetree.img4"
+        plan: dict[str, tuple[bool, str, str]] = {}
+        for name in PATCH_VERSIONS:
+            plan[name] = needs_patch(manifest, name, force=args.force)
+
+        if not plan["photos_poster_fix"][0] and not is_photos_poster_fix_installed_ssh(host, pw, opts):
+            plan["photos_poster_fix"] = (True, plan["photos_poster_fix"][1], PATCH_VERSIONS["photos_poster_fix"])
+        if not plan["sshd_launcher"][0]:
+            r_l = ssh_run(host, pw, opts, "[ -x /usr/local/libexec/ios16_sshd_launcher ]", timeout=15)
+            if r_l.returncode != 0:
+                plan["sshd_launcher"] = (True, plan["sshd_launcher"][1], PATCH_VERSIONS["sshd_launcher"])
+
+        print("[2/3] Patch version plan:")
+        for name, (need, cur, target) in plan.items():
+            if need:
+                print(f"  [*] {name}: {('v' + cur) if cur else 'not recorded'} -> v{target}")
+            else:
+                print(f"  [=] {name}: v{cur} up to date (skipping)")
+
         preboot_updated = False
+        applied_names: list[str] = []
+        skipped_names: list[str] = []
+        manifest_dirty = not manifest_exists
+        patches_map = manifest.setdefault("patches", {})
         mac_bak = backup_root / f"pmu_{uuid}"
 
-        with tempfile.TemporaryDirectory(prefix="yg_pmu_") as td_s:
-            td = Path(td_s)
-            orig_kc_p = td / "kc_orig.img4"
-            orig_dt_p = td / "dt_orig.img4"
+        def record_patch(name: str) -> None:
+            nonlocal manifest_dirty
+            patches_map[name] = {"version": PATCH_VERSIONS[name], "updated_at": utc_now_iso()}
+            manifest_dirty = True
 
-            print("[3/6] Pulling current Preboot IMG4s to preserve device IM4M tickets & backups...")
-            scp_get(host, pw, opts, kc_dst, orig_kc_p)
-            scp_get(host, pw, opts, dt_dst, orig_dt_p)
-            orig_kc_bytes = orig_kc_p.read_bytes()
-            orig_dt_bytes = orig_dt_p.read_bytes()
+        print("[3/3] Applying required patches...")
 
-            mac_bak.mkdir(parents=True, exist_ok=True)
-            if not (mac_bak / "kernelcache.orig.img4").exists():
-                (mac_bak / "kernelcache.orig.img4").write_bytes(orig_kc_bytes)
-            if not (mac_bak / "devicetree.orig.img4").exists():
-                (mac_bak / "devicetree.orig.img4").write_bytes(orig_dt_bytes)
+        if plan["pmu_kernel_dt"][0]:
+            kc_im4p_path = Path(args.kc_im4p)
+            dt_map = {
+                "n71map": Path(args.dt_n71map),
+                "n71ap": Path(args.dt_n71ap),
+            }
+            dt_im4p_path = dt_map[board]
+            if not kc_im4p_path.is_file():
+                raise RuntimeError(f"Missing kernelcache IM4P: {kc_im4p_path}")
+            if not dt_im4p_path.is_file():
+                raise RuntimeError(f"Missing DeviceTree for {board}: {dt_im4p_path}")
 
-            r_bak = ssh_run(
-                host,
-                pw,
-                opts,
-                f"""
-                set -e
-                mkdir -p /var/root/preboot_bak_pmu
-                [ -f /var/root/preboot_bak_pmu/kernelcache.orig ] || cp -p {kc_dst} /var/root/preboot_bak_pmu/kernelcache.orig
-                [ -f /var/root/preboot_bak_pmu/devicetree.orig ] || cp -p {dt_dst} /var/root/preboot_bak_pmu/devicetree.orig
-                sync
-                """,
-                timeout=30,
-            )
-            if r_bak.returncode != 0:
-                raise RuntimeError(f"Failed to back up Preboot on device: {r_bak.stderr.strip()}")
+            print("  [*] Verifying local AppleD2255PMU + Site5 kernelcache & DeviceTree...")
+            kc_im4p_bytes, kc_dec_sha = verify_v22_kernel_im4p(kc_im4p_path)
+            dt_im4p_bytes, dt_dec_sha = verify_v22_dt_im4p(dt_im4p_path)
+            print(f"      Kernelcache OK ({len(kc_im4p_bytes)} B, dec_sha256={kc_dec_sha[:16]})")
+            print(f"      DeviceTree ({board}) OK ({len(dt_im4p_bytes)} B, dec_sha256={dt_dec_sha[:16]})")
 
-            print("[4/6] Checking & installing Preboot kernelcache + DeviceTree...")
-            new_kc_bytes = pack_with_ticket(kc_im4p_bytes, orig_kc_bytes, "krnl")
-            new_dt_bytes = pack_with_ticket(dt_im4p_bytes, orig_dt_bytes, "dtre")
-            new_kc_sha = sha256_bytes(new_kc_bytes)
-            new_dt_sha = sha256_bytes(new_dt_bytes)
-            orig_kc_sha = sha256_bytes(orig_kc_bytes)
-            orig_dt_sha = sha256_bytes(orig_dt_bytes)
+            kc_dst = f"/private/preboot/{uuid}/System/Library/Caches/com.apple.kernelcaches/kernelcache"
+            dt_dst = f"/private/preboot/{uuid}/usr/standalone/firmware/devicetree.img4"
 
-            if new_kc_sha == orig_kc_sha and new_dt_sha == orig_dt_sha:
-                print(f"  [=] Preboot kernelcache ({new_kc_sha[:16]}) & DeviceTree ({new_dt_sha[:16]}) already up to date.")
+            with tempfile.TemporaryDirectory(prefix="yg_pmu_") as td_s:
+                td = Path(td_s)
+                orig_kc_p = td / "kc_orig.img4"
+                orig_dt_p = td / "dt_orig.img4"
+
+                scp_get(host, pw, opts, kc_dst, orig_kc_p)
+                scp_get(host, pw, opts, dt_dst, orig_dt_p)
+                orig_kc_bytes = orig_kc_p.read_bytes()
+                orig_dt_bytes = orig_dt_p.read_bytes()
+
+                mac_bak.mkdir(parents=True, exist_ok=True)
+                if not (mac_bak / "kernelcache.orig.img4").exists():
+                    (mac_bak / "kernelcache.orig.img4").write_bytes(orig_kc_bytes)
+                if not (mac_bak / "devicetree.orig.img4").exists():
+                    (mac_bak / "devicetree.orig.img4").write_bytes(orig_dt_bytes)
+
+                r_bak = ssh_run(
+                    host,
+                    pw,
+                    opts,
+                    f"""
+                    set -e
+                    mkdir -p /var/root/preboot_bak_pmu
+                    [ -f /var/root/preboot_bak_pmu/kernelcache.orig ] || cp -p {kc_dst} /var/root/preboot_bak_pmu/kernelcache.orig
+                    [ -f /var/root/preboot_bak_pmu/devicetree.orig ] || cp -p {dt_dst} /var/root/preboot_bak_pmu/devicetree.orig
+                    sync
+                    """,
+                    timeout=30,
+                )
+                if r_bak.returncode != 0:
+                    raise RuntimeError(f"Failed to back up Preboot on device: {r_bak.stderr.strip()}")
+
+                new_kc_bytes = pack_with_ticket(kc_im4p_bytes, orig_kc_bytes, "krnl")
+                new_dt_bytes = pack_with_ticket(dt_im4p_bytes, orig_dt_bytes, "dtre")
+                new_kc_sha = sha256_bytes(new_kc_bytes)
+                new_dt_sha = sha256_bytes(new_dt_bytes)
+                orig_kc_sha = sha256_bytes(orig_kc_bytes)
+                orig_dt_sha = sha256_bytes(orig_dt_bytes)
+
+                if new_kc_sha == orig_kc_sha and new_dt_sha == orig_dt_sha:
+                    print(f"  [=] pmu_kernel_dt: Preboot kernelcache ({new_kc_sha[:16]}) & DeviceTree ({new_dt_sha[:16]}) already match v{PATCH_VERSIONS['pmu_kernel_dt']}.")
+                    skipped_names.append("pmu_kernel_dt")
+                else:
+                    new_kc_p = td / "kc_new.img4"
+                    new_dt_p = td / "dt_new.img4"
+                    new_kc_p.write_bytes(new_kc_bytes)
+                    new_dt_p.write_bytes(new_dt_bytes)
+
+                    scp_put(host, pw, opts, new_kc_p, f"{kc_dst}.new")
+                    scp_put(host, pw, opts, new_dt_p, f"{dt_dst}.new")
+
+                    install_cmd = f"""
+                    set -e
+                    SHA_BIN=""
+                    if [ -x /var/jb/usr/bin/sha256sum ]; then
+                      SHA_BIN="/var/jb/usr/bin/sha256sum"
+                    elif command -v sha256sum >/dev/null 2>&1; then
+                      SHA_BIN="$(command -v sha256sum)"
+                    else
+                      echo "MISSING_SHA256SUM" >&2
+                      rm -f {kc_dst}.new {dt_dst}.new
+                      exit 1
+                    fi
+                    KL=$("$SHA_BIN" {kc_dst}.new)
+                    DL=$("$SHA_BIN" {dt_dst}.new)
+                    KG="${{KL%% *}}"
+                    DG="${{DL%% *}}"
+                    if [ "$KG" != "{new_kc_sha}" ] || [ "$DG" != "{new_dt_sha}" ]; then
+                      echo "SHA_MISMATCH kc=$KG dt=$DG" >&2
+                      rm -f {kc_dst}.new {dt_dst}.new
+                      exit 1
+                    fi
+                    chmod 644 {kc_dst}.new {dt_dst}.new
+                    chown 0:0 {kc_dst}.new {dt_dst}.new
+                    mv -f {kc_dst}.new {kc_dst}
+                    mv -f {dt_dst}.new {dt_dst}
+                    FLK=$("$SHA_BIN" {kc_dst})
+                    FLD=$("$SHA_BIN" {dt_dst})
+                    echo "FINAL_KC=${{FLK%% *}}"
+                    echo "FINAL_DT=${{FLD%% *}}"
+                    sync
+                    """
+                    r_inst = ssh_run(host, pw, opts, install_cmd, timeout=45)
+                    if r_inst.returncode != 0:
+                        raise RuntimeError(f"Preboot atomic install failed:\n{r_inst.stderr.strip()}")
+                    if f"FINAL_KC={new_kc_sha}" not in r_inst.stdout or f"FINAL_DT={new_dt_sha}" not in r_inst.stdout:
+                        raise RuntimeError(f"Final SHA verification mismatch:\n{r_inst.stdout}")
+                    preboot_updated = True
+                    applied_names.append("pmu_kernel_dt")
+                    print(f"  [+] pmu_kernel_dt v{PATCH_VERSIONS['pmu_kernel_dt']}: installed kernelcache ({new_kc_sha[:16]}) & DeviceTree ({new_dt_sha[:16]})")
+            record_patch("pmu_kernel_dt")
+        else:
+            skipped_names.append("pmu_kernel_dt")
+
+        if plan["thermal_relief"][0]:
+            if apply_thermal_relief_ssh(host, pw, opts):
+                print(f"  [+] thermal_relief v{PATCH_VERSIONS['thermal_relief']}: applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/)")
+                applied_names.append("thermal_relief")
+                record_patch("thermal_relief")
             else:
-                new_kc_p = td / "kc_new.img4"
-                new_dt_p = td / "dt_new.img4"
-                new_kc_p.write_bytes(new_kc_bytes)
-                new_dt_p.write_bytes(new_dt_bytes)
+                print("  [!] thermal_relief: ThermalMonitor plist not found on device (skipped)")
+        else:
+            skipped_names.append("thermal_relief")
 
-                scp_put(host, pw, opts, new_kc_p, f"{kc_dst}.new")
-                scp_put(host, pw, opts, new_dt_p, f"{dt_dst}.new")
+        if plan["sshd_launcher"][0]:
+            if deploy_sshd_launcher_ssh(host, pw, opts, launcher_path):
+                print(f"  [+] sshd_launcher v{PATCH_VERSIONS['sshd_launcher']}: updated /usr/local/libexec/ios16_sshd_launcher (gmr v7 + dpkg self-heal)")
+                applied_names.append("sshd_launcher")
+                record_patch("sshd_launcher")
+            else:
+                print(f"  [!] sshd_launcher: local binary missing or deploy failed ({launcher_path})")
+        else:
+            skipped_names.append("sshd_launcher")
 
-                install_cmd = f"""
-                set -e
-                SHA_BIN=""
-                if [ -x /var/jb/usr/bin/sha256sum ]; then
-                  SHA_BIN="/var/jb/usr/bin/sha256sum"
-                elif command -v sha256sum >/dev/null 2>&1; then
-                  SHA_BIN="$(command -v sha256sum)"
-                else
-                  echo "MISSING_SHA256SUM" >&2
-                  rm -f {kc_dst}.new {dt_dst}.new
-                  exit 1
-                fi
-                KL=$("$SHA_BIN" {kc_dst}.new)
-                DL=$("$SHA_BIN" {dt_dst}.new)
-                KG="${{KL%% *}}"
-                DG="${{DL%% *}}"
-                if [ "$KG" != "{new_kc_sha}" ] || [ "$DG" != "{new_dt_sha}" ]; then
-                  echo "SHA_MISMATCH kc=$KG dt=$DG" >&2
-                  rm -f {kc_dst}.new {dt_dst}.new
-                  exit 1
-                fi
-                chmod 644 {kc_dst}.new {dt_dst}.new
-                chown 0:0 {kc_dst}.new {dt_dst}.new
-                mv -f {kc_dst}.new {kc_dst}
-                mv -f {dt_dst}.new {dt_dst}
-                FLK=$("$SHA_BIN" {kc_dst})
-                FLD=$("$SHA_BIN" {dt_dst})
-                echo "FINAL_KC=${{FLK%% *}}"
-                echo "FINAL_DT=${{FLD%% *}}"
-                sync
-                """
-                r_inst = ssh_run(host, pw, opts, install_cmd, timeout=45)
-                if r_inst.returncode != 0:
-                    raise RuntimeError(f"Preboot atomic install failed:\n{r_inst.stderr.strip()}")
-                if f"FINAL_KC={new_kc_sha}" not in r_inst.stdout or f"FINAL_DT={new_dt_sha}" not in r_inst.stdout:
-                    raise RuntimeError(f"Final SHA verification mismatch:\n{r_inst.stdout}")
-                preboot_updated = True
-                print(f"  [+] Installed & verified kernelcache ({new_kc_sha[:16]}) and DeviceTree ({new_dt_sha[:16]})")
+        if plan["sileo_dpkg_krw0"][0]:
+            dpkg_notes = repair_sileo_dpkg_ssh(host, pw, opts, root_dir, skip_download=args.skip_download)
+            for note in dpkg_notes:
+                print(f"  [+] sileo_dpkg_krw0: {note}")
+            applied_names.append("sileo_dpkg_krw0")
+            if not any("still reported pending items" in n for n in dpkg_notes):
+                record_patch("sileo_dpkg_krw0")
+        else:
+            skipped_names.append("sileo_dpkg_krw0")
 
-        print("[5/6] Applying ThermalMonitor relief & updating ios16_sshd_launcher...")
-        if apply_thermal_relief_ssh(host, pw, opts):
-            print("  [+] Applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/)")
-        if deploy_sshd_launcher_ssh(host, pw, opts, launcher_path):
-            print("  [+] Updated /usr/local/libexec/ios16_sshd_launcher (gmr v7 + dpkg self-heal)")
+        if plan["photos_poster_fix"][0]:
+            p_msg = apply_photos_poster_fix_ssh(host, pw, opts, root_dir, photos_dylib_path)
+            print(f"  [+] photos_poster_fix v{PATCH_VERSIONS['photos_poster_fix']}: {p_msg}")
+            applied_names.append("photos_poster_fix")
+            record_patch("photos_poster_fix")
+        else:
+            skipped_names.append("photos_poster_fix")
 
-        print("[6/6] Repairing Sileo / Procursus dpkg database & syncing clock...")
-        for note in repair_sileo_dpkg_ssh(host, pw, opts, root_dir, skip_download=args.skip_download):
-            print(f"  [+] {note}")
-        dev_date = sync_device_clock(host, pw, opts)
-        print(f"  [+] Reset timed RTC cache & synced clock ({dev_date})")
-        print(f"  [+] Preboot backups preserved on device (/var/root/preboot_bak_pmu/) and Mac ({mac_bak})")
+        if manifest_dirty:
+            write_patch_manifest_ssh(host, pw, opts, manifest, root_dir)
+            print(f"  [+] Saved versioned patch manifest: {PATCH_MANIFEST_REMOTE}")
+
+        if applied_names or args.force:
+            dev_date = sync_device_clock(host, pw, opts)
+            print(f"  [+] Reset timed RTC cache & synced clock ({dev_date})")
+
         print("")
         if preboot_updated:
-            print("[+] All device patches applied! Power off your iPhone 6s, enter DFU mode, and run:")
+            print(f"[+] Updated {len(applied_names)} patch(es), skipped {len(skipped_names)} up-to-date patch(es).")
+            print(f"    Preboot backups preserved on device (/var/root/preboot_bak_pmu/) and host ({mac_bak}).")
+            print("    Power off your iPhone 6s, enter DFU mode, and run:")
             print("      yigitzra1n boot")
+        elif applied_names:
+            print(f"[+] Updated {len(applied_names)} patch(es) ({', '.join(applied_names)}); skipped {len(skipped_names)} up-to-date patch(es).")
+            print("    Preboot was already up to date — no reboot required.")
         else:
-            print("[+] All device patches verified/applied (Preboot was already up to date — no reboot required).")
+            print(f"[+] All {len(PATCH_VERSIONS)} patches are already up to date (manifest: {PATCH_MANIFEST_REMOTE}).")
+            print("    Pass --rebuild (or --force) to force re-applying all patches.")
         print("    To install or update yigitzra1n.app separately, run:")
         print("      yigitzra1n install-app")
 
@@ -603,14 +956,24 @@ def main() -> None:
     ap.add_argument("--dt-n71map", default="")
     ap.add_argument("--dt-n71ap", default="")
     ap.add_argument("--launcher", default="")
+    ap.add_argument("--photos-dylib", default="")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--restore", action="store_true")
+    ap.add_argument("--force", action="store_true")
     ap.add_argument("--skip-download", action="store_true")
     ap.add_argument("--check-local", action="store_true")
+    ap.add_argument("--check-device-needs-kernel", action="store_true")
+    ap.add_argument("--write-initial-manifest", default="")
     args = ap.parse_args()
 
     root = Path(args.root_dir)
+    if args.write_initial_manifest:
+        out_p = Path(args.write_initial_manifest)
+        write_initial_manifest_file(root, out_p)
+        print(f"[+] Wrote initial patch manifest ({len(PATCH_VERSIONS)} patches) -> {out_p}")
+        sys.exit(0)
+
     if not args.kc_im4p:
         args.kc_im4p = str(root / "build/kernelcache.release.n71.im4p")
     if not args.dt_n71map:
@@ -627,6 +990,9 @@ def main() -> None:
         except Exception as exc:
             print(f"[*] Local PMU artifacts need rebuild: {exc}")
             sys.exit(1)
+
+    if args.check_device_needs_kernel:
+        sys.exit(check_device_needs_kernel(args))
 
     apply_pmu_patch(args)
 

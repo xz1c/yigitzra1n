@@ -3,12 +3,22 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV_DIR="$ROOT_DIR/.venv"
+HOST_OS="$(uname -s)"
+HOST_ARCH="$(uname -m)"
 
-for _p in /opt/homebrew/bin /usr/local/bin; do
-  if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then
-    export PATH="$_p:$PATH"
-  fi
-done
+if [[ "$HOST_OS" == "Linux" ]]; then
+  for _p in "$ROOT_DIR/tools/host_bin/linux-$HOST_ARCH" "$ROOT_DIR/tools/host_bin/linux-x86_64" "/usr/local/bin" "/usr/sbin" "/sbin"; do
+    if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then
+      export PATH="$_p:$PATH"
+    fi
+  done
+else
+  for _p in /opt/homebrew/bin /usr/local/bin; do
+    if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then
+      export PATH="$_p:$PATH"
+    fi
+  done
+fi
 unset _p
 
 find_irecovery_bin() {
@@ -18,13 +28,13 @@ find_irecovery_bin() {
     printf '%s' "$cand"
     return 0
   fi
-  for cand in /opt/homebrew/bin/irecovery /usr/local/bin/irecovery; do
+  for cand in /opt/homebrew/bin/irecovery /usr/local/bin/irecovery /usr/bin/irecovery; do
     if [[ -x "$cand" ]]; then
       printf '%s' "$cand"
       return 0
     fi
   done
-  printf '%s' "/opt/homebrew/bin/irecovery"
+  printf '%s' "irecovery"
 }
 
 find_brew_bin() {
@@ -43,11 +53,59 @@ find_brew_bin() {
   return 1
 }
 
+check_host_os() {
+  if [[ "$HOST_OS" == "Darwin" ]]; then
+    return 0
+  fi
+  if [[ "$HOST_OS" == "Linux" && "$HOST_ARCH" == "x86_64" ]]; then
+    return 0
+  fi
+  echo "[ERROR] Unsupported host OS/arch: ${HOST_OS} ${HOST_ARCH} (supported: macOS, Linux x86_64)." >&2
+  if declare -F telemetry_send >/dev/null 2>&1; then
+    telemetry_send "install_fail" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-ENV_CHECK}" "00_check_env.sh" "$LINENO" 1 "unsupported_host" "OS=$HOST_OS ARCH=$HOST_ARCH"
+    telemetry_mark_reported
+  fi
+  exit 1
+}
+
 check_macos_host() {
-  if [[ "$(uname -s)" != "Darwin" ]]; then
-    echo "[ERROR] This toolchain requires macOS (uses hdiutil, asr, codesign, clang)." >&2
+  check_host_os
+}
+
+_find_libusb_linux() {
+  local p
+  for p in \
+    /usr/lib/x86_64-linux-gnu/libusb-1.0.so.0 \
+    /usr/lib/x86_64-linux-gnu/libusb-1.0.so \
+    /lib/x86_64-linux-gnu/libusb-1.0.so.0 \
+    /usr/lib/libusb-1.0.so.0 \
+    /usr/local/lib/libusb-1.0.so.0; do
+    if [[ -e "$p" ]]; then
+      return 0
+    fi
+  done
+  ldconfig -p 2>/dev/null | grep -q 'libusb-1\.0\.so'
+}
+
+check_linux_cli_tools() {
+  local missing=()
+  local tool
+  for tool in curl tar unzip ar python3 clang cc ld.lld llvm-otool zstd iproxy irecovery sshpass 7z fsck.hfsplus apfs-tool dmg ldid img4 arm64-apple-darwin-ld; do
+    if [[ "$tool" == "7z" ]]; then
+      command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || missing+=("7z/7zz")
+      continue
+    fi
+    command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+  done
+  if ! _find_libusb_linux; then
+    missing+=("libusb-1.0")
+  fi
+  if (( ${#missing[@]} > 0 )); then
+    echo "[ERROR] Missing Linux dependencies: ${missing[*]}" >&2
+    echo "        Install Ubuntu/Debian packages:" >&2
+    echo "          sudo apt update && sudo apt install -y curl tar unzip binutils python3 python3-venv clang lld llvm zstd libimobiledevice-utils libusbmuxd-tools usbmuxd libirecovery-1.0-dev irecovery sshpass p7zip-full hfsprogs libusb-1.0-0-dev libssl-dev zlib1g-dev libblocksruntime0 libdispatch0 libjson-c5 libplist-2.0-4" >&2
     if declare -F telemetry_send >/dev/null 2>&1; then
-      telemetry_send "install_fail" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-ENV_CHECK}" "00_check_env.sh" "$LINENO" 1 "non_macos_host" "OS=$(uname -s)"
+      telemetry_send "install_fail" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-ENV_CHECK}" "00_check_env.sh" "$LINENO" 1 "missing_linux_tools" "Missing Linux tools: ${missing[*]}"
       telemetry_mark_reported
     fi
     exit 1
@@ -55,6 +113,10 @@ check_macos_host() {
 }
 
 check_cli_tools() {
+  if [[ "$HOST_OS" == "Linux" ]]; then
+    check_linux_cli_tools
+    return 0
+  fi
   local missing=()
   for tool in curl tar unzip python3 clang codesign hdiutil asr; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
 import glob
 import os
+import platform
+import shutil
 import struct
 import subprocess
 
@@ -773,11 +776,22 @@ def main() -> None:
         f.write(dd_buf)
         f.write(le_buf)
 
-    subprocess.run(
-        ["codesign", "-f", "-s", "-", "-i", "com.apple.WatchFacesWallpaperSupport", args.out],
-        check=True,
-        capture_output=True,
-    )
+    if platform.system() == "Darwin":
+        subprocess.run(
+            ["codesign", "-f", "-s", "-", "-i", "com.apple.WatchFacesWallpaperSupport", args.out],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        ldid_bin = shutil.which("ldid") or os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "tools/host_bin/linux-x86_64/ldid",
+        )
+        subprocess.run(
+            [ldid_bin, "-Icom.apple.WatchFacesWallpaperSupport", "-S", "-Hsha256", args.out],
+            check=True,
+            capture_output=True,
+        )
     print(f"[+] Built standalone WatchFacesWallpaperSupport dylib: {args.out} ({os.path.getsize(args.out)} B)")
 
 if __name__ == "__main__":

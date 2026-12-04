@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import json
 import os
 import re
@@ -9,19 +10,62 @@ from pathlib import Path
 
 STUB_REV = "v2"
 
-def find_real_iphoneos_sdk() -> str:
-    candidates = [[]]
-    for app in sorted(Path("/Applications").glob("Xcode*.app")):
-        dev = app / "Contents/Developer"
-        if dev.is_dir():
-            candidates.append([f"DEVELOPER_DIR={dev}"])
-    for env_prefix in candidates:
-        cmd = (["env", *env_prefix] if env_prefix else []) + ["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        p = r.stdout.strip()
-        if r.returncode == 0 and p and Path(p).is_dir():
-            return p
+def find_real_iphoneos_sdk(root_dir: Path | None = None) -> str:
+    if os.uname().sysname == "Darwin":
+        candidates = [[]]
+        for app in sorted(Path("/Applications").glob("Xcode*.app")):
+            dev = app / "Contents/Developer"
+            if dev.is_dir():
+                candidates.append([f"DEVELOPER_DIR={dev}"])
+        for env_prefix in candidates:
+            cmd = (["env", *env_prefix] if env_prefix else []) + ["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            p = r.stdout.strip()
+            if r.returncode == 0 and p and Path(p).is_dir():
+                return p
+        return ""
+
+    search_roots = []
+    if root_dir is not None:
+        search_roots.extend([root_dir / ".cache/sdks", root_dir / "tools/sdks"])
+    search_roots.extend([
+        Path("/opt/theos/sdks"),
+        Path.home() / "theos/sdks",
+        Path.home() / ".cache/yigitzra1n_port_src/sdks/sdks-master",
+    ])
+    for sr in search_roots:
+        if not sr.is_dir():
+            continue
+        for cand in sorted(sr.glob("iPhoneOS15*.sdk"), reverse=True) + sorted(sr.glob("iPhoneOS*.sdk"), reverse=True):
+            if (cand / "usr/include").is_dir() and (cand / "System/Library/Frameworks").is_dir():
+                return str(cand.resolve())
     return ""
+
+
+def download_theos_iphoneos_sdk(cache_dir: Path) -> str:
+    sdk_root = cache_dir / "sdks"
+    sdk_root.mkdir(parents=True, exist_ok=True)
+    target = sdk_root / "iPhoneOS15.6.sdk"
+    if target.is_dir() and (target / "usr/include").is_dir():
+        return str(target.resolve())
+
+    tar_url = os.environ.get(
+        "THEOS_SDKS_TAR_URL",
+        "https://github.com/theos/sdks/archive/refs/heads/master.tar.gz",
+    )
+    tmp_tar = cache_dir / "theos_sdks_master.tar.gz.part"
+    subprocess.run(["curl", "-fL", "-sS", "-o", str(tmp_tar), tar_url], check=True)
+    subprocess.run(
+        [
+            "tar", "-xzf", str(tmp_tar), "-C", str(sdk_root),
+            "--strip-components=1", "--wildcards", "*/iPhoneOS15.6.sdk*",
+        ],
+        check=True,
+    )
+    tmp_tar.unlink(missing_ok=True)
+    if target.is_dir() and (target / "usr/include").is_dir():
+        return str(target.resolve())
+    raise RuntimeError("Failed to download Theos iPhoneOS15.6.sdk")
 
 def _add_ios_targets(match: re.Match) -> str:
     inner = match.group(1)
@@ -162,9 +206,11 @@ def build_clt_ios_stub_sdk(cache_dir: Path) -> str:
 
 def resolve_ios_sdk(root_dir: Path) -> str:
     if os.environ.get("YIGITZRA1N_FORCE_CLT_SDK") != "1":
-        real = find_real_iphoneos_sdk()
+        real = find_real_iphoneos_sdk(root_dir)
         if real:
             return real
+    if os.uname().sysname != "Darwin":
+        return download_theos_iphoneos_sdk(root_dir / ".cache")
     return build_clt_ios_stub_sdk(root_dir / ".cache")
 
 def main() -> None:

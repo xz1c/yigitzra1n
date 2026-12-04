@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import importlib.util
+import os
+import platform
 import plistlib
 import shutil
 import struct
@@ -10,7 +14,19 @@ import tempfile
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+os.umask(0o022)
+if platform.system() == "Darwin":
+    _DEFAULT_TMP = Path("/tmp")
+else:
+    _DEFAULT_TMP = ROOT_DIR / "build/.tmp"
+    _DEFAULT_TMP.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("TMPDIR", str(_DEFAULT_TMP))
+    tempfile.tempdir = str(_DEFAULT_TMP)
 MACHO_MAGICS = {0xFEEDFACE, 0xCEFAEDFE, 0xFEEDFACF, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA}
+
+
+def _ldid_bin() -> str:
+    return shutil.which("ldid") or str(ROOT_DIR / "tools/host_bin/linux-x86_64/ldid")
 
 def is_macho(path: Path) -> bool:
     if path.is_symlink() or not path.is_file():
@@ -26,6 +42,12 @@ def is_macho(path: Path) -> bool:
         return False
 
 def sign_binary(binary_path: Path, ent_path: Path = None) -> None:
+    if platform.system() != "Darwin":
+        ident = "org.coolstar.SileoStore" if binary_path.name == "Sileo" else binary_path.name
+        cmd = [_ldid_bin(), f"-I{ident}", f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(binary_path)]
+        subprocess.run(cmd, check=True, capture_output=True)
+        return
+
     subprocess.run(["/usr/bin/xattr", "-c", str(binary_path)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cmd = ["codesign", "-f", "-s", "-"]
     if binary_path.name == "Sileo":
@@ -38,7 +60,7 @@ def sign_binary(binary_path: Path, ent_path: Path = None) -> None:
         return
     err_txt = (res.stderr or res.stdout).strip()
     if "detritus" in err_txt.lower() or "resource fork" in err_txt.lower():
-        with tempfile.TemporaryDirectory(prefix="sign_tmp_", dir="/tmp") as td_s:
+        with tempfile.TemporaryDirectory(prefix="sign_tmp_", dir=str(_DEFAULT_TMP)) as td_s:
             tmp_bin = Path(td_s) / binary_path.name
             shutil.copyfile(binary_path, tmp_bin)
             shutil.copymode(binary_path, tmp_bin)
@@ -278,10 +300,13 @@ def upsert_dpkg_metadata(jb_root: Path, meta_list: list) -> None:
     status_path.write_text("\n\n".join(by_pkg[p] for p in order) + "\n\n", encoding="utf-8")
 
 def read_existing_entitlements(bin_path: Path):
-    proc = subprocess.run(
-        ["codesign", "-d", "--entitlements", "-", "--xml", str(bin_path)],
-        capture_output=True,
-    )
+    if platform.system() == "Darwin":
+        proc = subprocess.run(
+            ["codesign", "-d", "--entitlements", "-", "--xml", str(bin_path)],
+            capture_output=True,
+        )
+    else:
+        proc = subprocess.run([_ldid_bin(), "-e", str(bin_path)], capture_output=True)
     if proc.returncode == 0 and proc.stdout and b"<plist" in proc.stdout:
         return proc.stdout
 
@@ -309,36 +334,42 @@ def read_existing_entitlements(bin_path: Path):
     return None
 
 def resign_tree(jb_root: Path, fallback_ent: Path = None) -> int:
-    signed = 0
     keep_plain_names = {"Sileo", "giveMeRoot"}
-    with tempfile.TemporaryDirectory(prefix="ent_sign_", dir="/tmp") as td_s:
+    targets = [p for p in jb_root.rglob("*") if is_macho(p)]
+    if not targets:
+        return 0
+    with tempfile.TemporaryDirectory(prefix="ent_sign_", dir=str(_DEFAULT_TMP)) as td_s:
         td = Path(td_s)
+        jobs: list[tuple[Path, Path | None]] = []
         idx = 0
-        for p in jb_root.rglob("*"):
-            if not is_macho(p):
-                continue
+        for p in targets:
             if p.suffix == ".dylib" or ".dylib." in p.name:
-                sign_binary(p, None)
+                jobs.append((p, None))
             elif p.name in keep_plain_names:
                 orig_ent = read_existing_entitlements(p)
                 if orig_ent is not None:
                     ep = td / f"ent_{idx}.plist"
                     ep.write_bytes(orig_ent)
                     idx += 1
-                    sign_binary(p, ep)
+                    jobs.append((p, ep))
                 else:
-                    sign_binary(p, None)
+                    jobs.append((p, None))
             else:
                 orig_ent = read_existing_entitlements(p)
                 if orig_ent is not None:
                     ep = td / f"ent_{idx}.plist"
                     ep.write_bytes(orig_ent)
                     idx += 1
-                    sign_binary(p, ep)
+                    jobs.append((p, ep))
                 else:
-                    sign_binary(p, fallback_ent)
-            signed += 1
-    return signed
+                    jobs.append((p, fallback_ent))
+
+        workers = max(1, min(8, os.cpu_count() or 4))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(sign_binary, p, ep) for p, ep in jobs]
+            for f in concurrent.futures.as_completed(futs):
+                f.result()
+    return len(jobs)
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -353,7 +384,7 @@ def main() -> int:
     jb_root.mkdir(parents=True, exist_ok=True)
     jb_parent = jb_root.parent
     if jb_root.name != "jb" or jb_parent.name != "var":
-        extract_root = Path(tempfile.mkdtemp(prefix="deb_extract_root_", dir="/tmp"))
+        extract_root = Path(tempfile.mkdtemp(prefix="deb_extract_root_", dir=str(_DEFAULT_TMP)))
         cleanup_extract = True
     else:
         extract_root = jb_parent.parent
@@ -377,7 +408,10 @@ def main() -> int:
         if cleanup_extract:
             ext_jb = extract_root / "var/jb"
             if ext_jb.is_dir():
-                subprocess.run(["ditto", str(ext_jb), str(jb_root)], check=True)
+                if platform.system() == "Darwin":
+                    subprocess.run(["ditto", str(ext_jb), str(jb_root)], check=True)
+                else:
+                    shutil.copytree(ext_jb, jb_root, symlinks=True, dirs_exist_ok=True)
     finally:
         if cleanup_extract:
             shutil.rmtree(extract_root, ignore_errors=True)
@@ -397,7 +431,8 @@ def main() -> int:
             encoding="utf-8",
         )
 
-    subprocess.run(["/usr/bin/xattr", "-cr", str(jb_root)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if platform.system() == "Darwin":
+        subprocess.run(["/usr/bin/xattr", "-cr", str(jb_root)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     sileo_bin = jb_root / "Applications/Sileo.app/Sileo"
     if sileo_bin.is_file():
         if patch_sileo_binary(sileo_bin):

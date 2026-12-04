@@ -1,0 +1,148 @@
+import Foundation
+
+final class NetworkService {
+    static let shared = NetworkService()
+
+    private let releasesURL = URL(string: "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/releases?per_page=10")!
+    private let messageURL = URL(string: "https://telemetry.yigitz.com/v1/message")!
+    private let messagesURL = URL(string: "https://telemetry.yigitz.com/v1/messages")!
+
+    func fetchReleases(completion: @escaping (Result<[GitHubRelease], Error>) -> Void) {
+        var req = URLRequest(url: releasesURL)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 12
+        req.setValue("yigitzra1n-ios-app/\(YIGITZRA1N_APP_VERSION)", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if let err = err {
+                completion(.failure(err))
+                return
+            }
+            guard let data = data else {
+                completion(.failure(NSError(domain: "net", code: -1, userInfo: [NSLocalizedDescriptionKey: "Empty response"])))
+                return
+            }
+            do {
+                let list = try JSONDecoder().decode([GitHubRelease].self, from: data)
+                completion(.success(list))
+            } catch {
+                completion(.failure(error))
+            }
+        }.resume()
+    }
+
+    func downloadFile(from urlString: String, completion: @escaping (Result<URL, Error>) -> Void) {
+        guard let url = URL(string: urlString) else {
+            completion(.failure(NSError(domain: "net", code: -2, userInfo: [NSLocalizedDescriptionKey: "Invalid download URL"])))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 60
+        req.setValue("yigitzra1n-ios-app/\(YIGITZRA1N_APP_VERSION)", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.downloadTask(with: req) { tmpUrl, resp, err in
+            if let err = err {
+                completion(.failure(err))
+                return
+            }
+            guard let tmpUrl = tmpUrl else {
+                completion(.failure(NSError(domain: "net", code: -3, userInfo: [NSLocalizedDescriptionKey: "Download incomplete"])))
+                return
+            }
+            let dst = URL(fileURLWithPath: "/tmp/yg_app_update_\(UUID().uuidString).zip")
+            do {
+                try FileManager.default.moveItem(at: tmpUrl, to: dst)
+                completion(.success(dst))
+            } catch {
+                completion(.failure(error))
+            }
+        }.resume()
+    }
+
+    func fetchMessages(clientId: String, completion: @escaping (Result<([ChatItem], String), Error>) -> Void) {
+        var req = URLRequest(url: messagesURL)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["client_id": clientId, "limit": 80]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if let err = err {
+                completion(.failure(err))
+                return
+            }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200, let data = data else {
+                completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Server error (HTTP \(code))"])))
+                return
+            }
+            do {
+                let parsed = try JSONDecoder().decode(TelemetryMessagesResponse.self, from: data)
+                let dname = (parsed.displayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let items = parsed.items {
+                    completion(.success((items, dname)))
+                    return
+                }
+                var fallback: [ChatItem] = []
+                for m in (parsed.messages ?? []) {
+                    if let b = m.body?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+                        fallback.append(ChatItem(uid: "u-\(m.id)", msgId: m.id, sender: "user", text: b, ts: m.ts, readTs: 0, context: m.context, senderName: m.senderName))
+                    }
+                    if let r = m.reply?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+                        let rts = (m.replyTs ?? 0) > 0 ? (m.replyTs ?? m.ts) : m.ts
+                        fallback.append(ChatItem(uid: "d-\(m.id)", msgId: m.id, sender: "dev", text: r, ts: rts, readTs: m.replyReadTs, context: "dev_chat", senderName: "Yigit"))
+                    }
+                }
+                fallback.sort { a, b in
+                    if a.ts != b.ts { return a.ts < b.ts }
+                    if a.msgId != b.msgId { return a.msgId < b.msgId }
+                    return !a.isDev && b.isDev
+                }
+                completion(.success((fallback, dname)))
+            } catch {
+                completion(.failure(error))
+            }
+        }.resume()
+    }
+
+    func sendMessage(clientId: String, text: String, iosVersion: String, board: String, senderName: String = "", completion: @escaping (Result<Void, Error>) -> Void) {
+        var req = URLRequest(url: messageURL)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var payload: [String: Any] = [
+            "client_id": clientId,
+            "message": String(text.prefix(1500)),
+            "context": "ios_app",
+            "host_arch": board,
+            "host_os": "iOS \(iosVersion)",
+            "tool_version": "app-\(YIGITZRA1N_APP_VERSION)"
+        ]
+        let cleanName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty {
+            payload["sender_name"] = String(cleanName.prefix(40))
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if let err = err {
+                completion(.failure(err))
+                return
+            }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200 || code == 201 {
+                completion(.success(()))
+            } else if code == 429 {
+                completion(.failure(NSError(domain: "net", code: 429, userInfo: [NSLocalizedDescriptionKey: "Too many messages sent. Please wait a moment."])))
+            } else if code == 409 {
+                completion(.failure(NSError(domain: "net", code: 409, userInfo: [NSLocalizedDescriptionKey: "You just sent the same message."])))
+            } else {
+                let detail = data.flatMap { String(data: $0, encoding: .utf8) } ?? "HTTP \(code)"
+                completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Failed to send: \(detail)"])))
+            }
+        }.resume()
+    }
+}

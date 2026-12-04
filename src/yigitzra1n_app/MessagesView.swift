@@ -4,6 +4,8 @@ import UIKit
 struct MessagesView: View {
     @EnvironmentObject var state: AppState
     @State private var draft = ""
+    @State private var isEditingName = false
+    @State private var nameDraft = ""
 
     private func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -13,13 +15,49 @@ struct MessagesView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let cid = state.status?.deviceClientId, !cid.isEmpty {
-                    HStack {
-                        Image(systemName: "person.badge.shield.checkmark")
-                            .foregroundColor(YGTheme.secondary)
-                        Text("Anonymous ID: \(cid)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(YGTheme.secondary)
-                        Spacer()
+                    VStack(spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.badge.shield.checkmark")
+                                .foregroundColor(YGTheme.secondary)
+                            Text(state.senderName.isEmpty ? "ID: \(cid)" : "\(state.senderName) · \(cid.prefix(8))")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(YGTheme.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button(isEditingName ? "Close" : (state.senderName.isEmpty ? "Set Name" : "Edit Name")) {
+                                if !isEditingName {
+                                    nameDraft = state.senderName
+                                }
+                                isEditingName.toggle()
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(YGTheme.primary)
+                        }
+
+                        if isEditingName {
+                            HStack(spacing: 8) {
+                                TextField("Optional handle (e.g. GitHub name)", text: $nameDraft)
+                                    .font(.caption)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(YGTheme.bg)
+                                    .cornerRadius(8)
+                                    .foregroundColor(YGTheme.primary)
+                                    .textInputAutocapitalization(.never)
+                                    .disableAutocorrection(true)
+                                Button("Save") {
+                                    state.updateSenderName(nameDraft)
+                                    isEditingName = false
+                                    dismissKeyboard()
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(YGTheme.primary)
+                                .cornerRadius(8)
+                            }
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -40,76 +78,86 @@ struct MessagesView: View {
                     .background(YGTheme.danger.opacity(0.14))
                 }
 
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        if state.messages.isEmpty && !state.isLoadingMessages {
-                            VStack(spacing: 8) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.system(size: 32))
-                                    .foregroundColor(YGTheme.secondary)
-                                Text("No messages yet")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundColor(YGTheme.primary)
-                                Text("Send a bug report, feedback, or question directly to Yigit. Replies appear here.")
-                                    .font(.caption)
-                                    .foregroundColor(YGTheme.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .padding(.top, 60)
-                            .padding(.horizontal, 32)
-                        } else {
-                            ForEach(state.messages) { m in
-                                if let body = m.body, !body.isEmpty {
-                                    HStack {
-                                        Spacer(minLength: 44)
-                                        VStack(alignment: .trailing, spacing: 4) {
-                                            Text(body)
-                                                .font(.subheadline)
-                                                .foregroundColor(.black)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 9)
-                                                .background(YGTheme.primary)
-                                                .cornerRadius(14)
-                                            Text(formatTs(m.ts))
-                                                .font(.caption2.monospaced())
-                                                .foregroundColor(YGTheme.secondary)
-                                        }
-                                    }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            if state.chatItems.isEmpty && !state.isLoadingMessages {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "bubble.left.and.bubble.right")
+                                        .font(.system(size: 32))
+                                        .foregroundColor(YGTheme.secondary)
+                                    Text("No messages yet")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundColor(YGTheme.primary)
+                                    Text("Send a bug report, feedback, or question directly to Yigit. Replies appear here in order.")
+                                        .font(.caption)
+                                        .foregroundColor(YGTheme.secondary)
+                                        .multilineTextAlignment(.center)
                                 }
-                                if let rep = m.reply, !rep.isEmpty {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text("Yigit")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundColor(YGTheme.accent)
-                                            Text(rep)
-                                                .font(.subheadline)
-                                                .foregroundColor(YGTheme.primary)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 9)
-                                                .background(YGTheme.card)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 14)
-                                                        .stroke(YGTheme.border, lineWidth: 1)
-                                                )
-                                                .cornerRadius(14)
-                                            if let rts = m.replyTs, rts > 0 {
-                                                Text(formatTs(rts))
+                                .padding(.top, 60)
+                                .padding(.horizontal, 32)
+                            } else {
+                                ForEach(state.chatItems) { item in
+                                    if item.isDev {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text("Yigit")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundColor(YGTheme.accent)
+                                                Text(item.text)
+                                                    .font(.subheadline)
+                                                    .foregroundColor(YGTheme.primary)
+                                                    .textSelection(.enabled)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 9)
+                                                    .background(YGTheme.card)
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 14)
+                                                            .stroke(YGTheme.border, lineWidth: 1)
+                                                    )
+                                                    .cornerRadius(14)
+                                                Text(formatTs(item.ts))
+                                                    .font(.caption2.monospaced())
+                                                    .foregroundColor(YGTheme.secondary)
+                                            }
+                                            Spacer(minLength: 44)
+                                        }
+                                        .id(item.uid)
+                                    } else {
+                                        HStack {
+                                            Spacer(minLength: 44)
+                                            VStack(alignment: .trailing, spacing: 4) {
+                                                Text(item.text)
+                                                    .font(.subheadline)
+                                                    .foregroundColor(.black)
+                                                    .textSelection(.enabled)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 9)
+                                                    .background(YGTheme.primary)
+                                                    .cornerRadius(14)
+                                                Text(formatTs(item.ts))
                                                     .font(.caption2.monospaced())
                                                     .foregroundColor(YGTheme.secondary)
                                             }
                                         }
-                                        Spacer(minLength: 44)
+                                        .id(item.uid)
                                     }
                                 }
                             }
                         }
+                        .padding(16)
                     }
-                    .padding(16)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onTapGesture {
-                    dismissKeyboard()
+                    .scrollDismissesKeyboard(.interactively)
+                    .onTapGesture {
+                        dismissKeyboard()
+                    }
+                    .onChange(of: state.chatItems.count) { _ in
+                        if let last = state.chatItems.last {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo(last.uid, anchor: .bottom)
+                            }
+                        }
+                    }
                 }
 
                 Divider()
@@ -117,7 +165,7 @@ struct MessagesView: View {
 
                 HStack(spacing: 10) {
                     TextField("Write a message...", text: $draft, axis: .vertical)
-                        .lineLimit(1...4)
+                        .lineLimit(1...5)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(YGTheme.card)

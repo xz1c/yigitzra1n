@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+import platform
 import plistlib
 import shutil
 import struct
@@ -60,7 +61,39 @@ def safe_extract_ipa(ipa_path: Path, out_dir: Path) -> None:
                 if unix_perm:
                     target.chmod(unix_perm)
 
+def _ldid_bin() -> str:
+    root = Path(__file__).resolve().parent.parent
+    return shutil.which("ldid") or str(root / "tools/host_bin/linux-x86_64/ldid")
+
+
 def codesign_adhoc(path: Path, entitlements: Path | None = None) -> None:
+    if platform.system() != "Darwin":
+        target = path
+        bundle_id = ""
+        if path.is_dir():
+            info_p = path / "Info.plist"
+            if not info_p.is_file():
+                return
+            try:
+                info = plistlib.loads(info_p.read_bytes())
+            except Exception:
+                return
+            exec_name = str(info.get("CFBundleExecutable", "")).strip()
+            bundle_id = str(info.get("CFBundleIdentifier", "")).strip()
+            if not exec_name:
+                return
+            target = path / exec_name
+            if not target.is_file():
+                return
+        cmd = [_ldid_bin()]
+        if bundle_id:
+            cmd.append(f"-I{bundle_id}")
+        cmd.append(f"-S{entitlements}" if entitlements is not None else "-S")
+        cmd.extend(["-Hsha256", str(target)])
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"ldid failed for {target.name}: {(r.stderr or r.stdout).strip()}")
+        return
     subprocess.run(["/usr/bin/xattr", "-c", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cmd = ["codesign", "-f", "-s", "-"]
     if entitlements is not None:
@@ -261,8 +294,9 @@ def cmd_install(ipa_arg: str, caller_pwd: Path, host: str, port: int, password: 
             return 1
 
         main_bin = app_dir / exec_name
-        if main_bin.is_file() and shutil.which("otool"):
-            ot = subprocess.run(["otool", "-l", str(main_bin)], capture_output=True, text=True)
+        otool_bin = shutil.which("otool") or shutil.which("llvm-otool")
+        if main_bin.is_file() and otool_bin:
+            ot = subprocess.run([otool_bin, "-l", str(main_bin)], capture_output=True, text=True)
             if "cryptid 1" in ot.stdout:
                 print(
                     "[WARN] Main binary has FairPlay encryption (cryptid 1); decrypted IPA is required for execution.",

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
 import hashlib
+import platform
 import shutil
 import struct
 import subprocess
@@ -12,7 +14,18 @@ import pyimg4
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
-HOST_BIN_DIR = ROOT_DIR / "tools/host_bin" if (ROOT_DIR / "tools/host_bin").is_dir() else ROOT_DIR / "build/host_bin"
+def _resolve_host_bin_dir() -> Path:
+    if platform.system() == "Linux":
+        cand = ROOT_DIR / f"tools/host_bin/linux-{platform.machine()}"
+        if cand.is_dir():
+            return cand
+        cand = ROOT_DIR / "tools/host_bin/linux-x86_64"
+        if cand.is_dir():
+            return cand
+        return ROOT_DIR / "build/host_bin"
+    return ROOT_DIR / "tools/host_bin" if (ROOT_DIR / "tools/host_bin").is_dir() else ROOT_DIR / "build/host_bin"
+
+HOST_BIN_DIR = _resolve_host_bin_dir()
 
 SEP_LESS_PATCH_OFFSETS = {
     0x1B86C64,

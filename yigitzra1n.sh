@@ -71,19 +71,24 @@ EOF
     if [[ "$sys_linked" -eq 1 ]] || command -v yigitzra1n >/dev/null 2>&1; then
       echo "[+] Global 'yigitzra1n' command ready (points to $ROOT_DIR)."
     else
-      echo "[+] Global 'yigitzra1n' command installed ($global_bin). Run: source ~/.zshrc"
+      local rc_hint="~/.zshrc"
+      [[ "$(uname -s)" != "Darwin" ]] && rc_hint="~/.bashrc"
+      echo "[+] Global 'yigitzra1n' command installed ($global_bin). Run: source ${rc_hint}"
     fi
   fi
 }
 
 if [[ -z "${SSL_CERT_FILE:-}" && -f /etc/ssl/cert.pem ]]; then
   export SSL_CERT_FILE="/etc/ssl/cert.pem"
+elif [[ -z "${SSL_CERT_FILE:-}" && -f /etc/ssl/certs/ca-certificates.crt ]]; then
+  export SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt"
 fi
 
-if command -v xattr >/dev/null 2>&1; then
+if [[ "$(uname -s)" == "Darwin" ]] && command -v xattr >/dev/null 2>&1; then
   xattr -dr com.apple.quarantine "$ROOT_DIR/tools" "$ROOT_DIR/scripts" 2>/dev/null || true
 fi
 [[ -d "$ROOT_DIR/tools/host_bin" ]] && chmod +x "$ROOT_DIR/tools/host_bin/"* 2>/dev/null || true
+[[ -d "$ROOT_DIR/tools/host_bin/linux-x86_64" ]] && chmod +x "$ROOT_DIR/tools/host_bin/linux-x86_64/"* 2>/dev/null || true
 
 source "$ROOT_DIR/config/firmware_urls.env"
 source "$ROOT_DIR/scripts/telemetry.sh"
@@ -117,40 +122,44 @@ ASSUME_YES=0
 LIST_MODE=0
 UNINSTALL_TARGET=""
 POS_ARG=""
+SENDER_NAME=""
 MESSAGE_PARTS=()
 ORIG_ARGS=("$@")
 
 usage() {
-  cat <<'EOF'
-yigitzra1n v2.3 — iOS 16.7.16 (20H392) for iPhone 6s (Real SEP + AppleD2255PMU + Baseband + yigitzra1n.app)
+  local ver="3.0"
+  [[ -f "$ROOT_DIR/VERSION" ]] && ver="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION" 2>/dev/null || echo 3.0)"
+  cat <<EOF
+yigitzra1n v${ver} — iOS 16.7.16 (20H392) for iPhone 6s (macOS & Linux x86_64 | Real SEP + AppleD2255PMU + Baseband + yigitzra1n.app)
 Prerequisite: Your iPhone 6s must be running stock iOS 15.8.8 (19H422) before installation.
 
 Commands:
-  doctor        Check Mac tools, IPSWs & connected device.
+  doctor        Check host tools, IPSWs & connected device.
   prepare       Download stock IPSWs and build all patched iOS 16.7.16 images.
   install       Guided DFU restore & boot-block setup.
   boot          Tethered boot into iOS 16.7.16 (--verbose, --sealed-ssv).
-  patch         Apply all system patches over USB SSH (PMU/Site5 kernel, DeviceTree,
-                Thermal, Sileo/dpkg & launcher; --restore, --rebuild).
+  patch         Apply versioned system patches over USB SSH (PMU/Site5 kernel, DeviceTree,
+                Thermal, Sileo/dpkg, Photos wallpaper fix & launcher; --restore, --rebuild).
   install-app   Install or update yigitzra1n.app & SpringBoard tweak over USB SSH.
-  sideload      Sideload an IPA over USB (`sideload <app.ipa> | --list | --uninstall <id>`).
-  panic-check   Pull panic-full*.ips logs from device (`panic-send` uploads to developer).
-  export-block  Back up saved boot block (`import-block <file.bin>` restores it).
-  ssh-ramdisk   Boot maintenance OpenSSH RamDisk (`root@127.0.0.1 -p 2222`).
+  sideload      Sideload an IPA over USB (\`sideload <app.ipa> | --list | --uninstall <id>\`).
+  panic-check   Pull panic-full*.ips logs from device (\`panic-send\` uploads to developer).
+  export-block  Back up saved boot block (\`import-block <file.bin>\` restores it).
+  ssh-ramdisk   Boot maintenance OpenSSH RamDisk (\`root@127.0.0.1 -p 2222\`).
   uninstall     Reset APFS container so stock iOS 15.8.8 restores without Error 9.
-  message       Send a message or bug report to Yigit (`messages` checks replies).
-  update        Self-update yigitzra1n from GitHub (`version` shows version info).
-  clean         Remove Mac build/ artifacts (keeps ipsw/ and .cache/).
+  message       Send a message or bug report to Yigit (\`messages\` checks replies).
+  update        Self-update yigitzra1n from GitHub (\`version\` shows version info).
+  clean         Remove build/ artifacts (keeps ipsw/, .cache/, and saved device boot blocks).
 
 Options:
   --ipsw-dir DIR     Custom directory containing the 3 stock Apple IPSWs (default: ./ipsw)
-  --verbose          Show verbose kernel boot console (-v) during `boot`
+  --verbose          Show verbose kernel boot console (-v) during \`boot\`
   --sealed-ssv       Boot from read-only sealed APFS SSV snapshot instead of livefs R/W
-  --restore          Restore original Preboot & ThermalMonitor backups in `patch`
-  --rebuild          Force rebuilding kernelcache & DeviceTree in `patch`
+  --restore          Restore original Preboot, ThermalMonitor & PhotosPosterProvider backups in \`patch\`
+  --rebuild          Force re-building & re-applying all versioned patches in \`patch\`
   --host IP          SSH host (default: 127.0.0.1)
   --port PORT        SSH port (default: auto USB iproxy)
-  --out PATH         Output path for `panic-check` or `export-block`
+  --out PATH         Output path for \`panic-check\` or \`export-block\`
+  --name NAME        Optional handle/nickname attached to \`message\`
   --yes, -y          Skip interactive confirmation prompts
   --skip-download    Fail instead of downloading missing IPSWs/assets
   --no-update        Skip automatic GitHub update check on startup
@@ -183,6 +192,7 @@ while [[ $# -gt 0 ]]; do
     --host) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; DEVICE_HOST="$2"; shift 2 ;;
     --port) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; DEVICE_PORT="$2"; PORT_EXPLICIT=1; shift 2 ;;
     --out) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; OUT_PATH="$2"; shift 2 ;;
+    --name) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; SENDER_NAME="$2"; shift 2 ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     --list) LIST_MODE=1; shift ;;
     --uninstall) [[ $# -ge 2 ]] || { echo "[ERROR] Missing argument for $1" >&2; exit 2; }; UNINSTALL_TARGET="$2"; shift 2 ;;
@@ -206,6 +216,10 @@ done
 resolve_update_python() {
   if [[ -x "$VENV_PY" ]]; then
     printf '%s' "$VENV_PY"
+    return 0
+  fi
+  if [[ "$(uname -s)" != "Darwin" ]] && command -v python3 >/dev/null 2>&1; then
+    printf '%s' "python3"
     return 0
   fi
   if xcode-select -p >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
@@ -493,6 +507,15 @@ if proc.returncode != 0 and is_helper and not verbose_engine and recent_lines:
     sys.stderr.flush()
 sys.exit(proc.returncode)
 PY
+}
+
+run_engine_with_fast_dns() {
+  (
+    if [[ "$(uname -s)" == "Darwin" && -f "$BUILD_DIR/bin/fast_dns.dylib" ]]; then
+      export DYLD_INSERT_LIBRARIES="$BUILD_DIR/bin/fast_dns.dylib"
+    fi
+    run_engine_clean "$@"
+  )
 }
 
 enter_pwndfu_clean() {
@@ -834,7 +857,7 @@ find_latest_block() {
 
 cmd_prepare() {
   TELEMETRY_STEP="PREPARE_1_ENV"
-  echo ">>> [yigitzra1n 1/7] Checking macOS host environment & Python venv..."
+  echo ">>> [yigitzra1n 1/7] Checking host environment & Python venv..."
   check_macos_host
   check_cli_tools
   ensure_python_venv
@@ -900,7 +923,11 @@ cmd_prepare() {
     --out-ssh-tc "$BUILD_DIR/ssh_ramdisk.trustcache"
 
   TELEMETRY_STEP="PREPARE_7_ROOTFS"
-  echo ">>> [yigitzra1n 7/7] Building Hybrid iOS 16.7.16 RootFS & staging restore directory (requires sudo)..."
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    echo ">>> [yigitzra1n 7/7] Building Hybrid iOS 16.7.16 RootFS & staging restore directory (requires sudo)..."
+  else
+    echo ">>> [yigitzra1n 7/7] Building Hybrid iOS 16.7.16 RootFS & staging restore directory..."
+  fi
   IPSW_DIR="$IPSW_DIR" bash "$ROOT_DIR/scripts/06_build_rootfs.sh"
 
   telemetry_send "install_success" "prepare" "PREPARE_DONE" "yigitzra1n.sh" "$LINENO" 0 "prepared" ""
@@ -913,12 +940,14 @@ cmd_prepare() {
 ensure_patched_engine() {
   local rev_file="$ENGINE_DIR/.patch_rev"
   if [[ -f "$rev_file" && "$(tr -d '[:space:]' < "$rev_file" 2>/dev/null || true)" == "v5_sep_xfb" ]]; then
-    local eb
-    for eb in "$ENGINE_DIR/bin/engine_helper" "$ENGINE_DIR/bin/engine_boot" "$ENGINE_DIR/bin/engine_ramdisk" "$ENGINE_DIR/bin/engine_restore"; do
-      if [[ -f "$eb" ]] && ! codesign -v "$eb" >/dev/null 2>&1; then
-        codesign -f -s - "$eb" >/dev/null 2>&1 || true
-      fi
-    done
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      local eb
+      for eb in "$ENGINE_DIR/bin/engine_helper" "$ENGINE_DIR/bin/engine_boot" "$ENGINE_DIR/bin/engine_ramdisk" "$ENGINE_DIR/bin/engine_restore"; do
+        if [[ -f "$eb" ]] && ! codesign -v "$eb" >/dev/null 2>&1; then
+          codesign -f -s - "$eb" >/dev/null 2>&1 || true
+        fi
+      done
+    fi
     return 0
   fi
   local raw_dir="$ROOT_DIR/.cache/engine/raw"
@@ -998,9 +1027,8 @@ ensure_n71ap_devicetree() {
 collect_engine_failure_detail() {
   local dev_info=""
   local irec=""
-  irec="$(command -v irecovery || echo /opt/homebrew/bin/irecovery)"
-  [[ -x "$irec" ]] || irec="/usr/local/bin/irecovery"
-  if [[ -x "$irec" ]]; then
+  irec="$(find_irecovery_bin 2>/dev/null || command -v irecovery || true)"
+  if [[ -n "$irec" && -x "$irec" ]]; then
     dev_info="$("$irec" -q 2>/dev/null | grep -E "^(CPID|BDID|MODE|PWND|SRTG):" | tr '\n' ' ' || true)"
   fi
   python3 - "$BUILD_DIR/engine_session.log" "$dev_info" <<'PY' 2>/dev/null || printf '%s' "${dev_info:-engine failed}"
@@ -1107,8 +1135,7 @@ cmd_install() {
       echo "[*] Entering pwnDFU..."
       if enter_pwndfu_clean; then
         echo "[*] Acquiring A9 SHC boot block for hybrid iOS 16.7.16..."
-        if DYLD_INSERT_LIBRARIES="$BUILD_DIR/bin/fast_dns.dylib" \
-          run_engine_clean ./bin/engine_restore -y --allow-unsupport --get-shcblock "$BUILD_DIR/hybrid_ipsw"; then
+        if run_engine_with_fast_dns ./bin/engine_restore -y --allow-unsupport --get-shcblock "$BUILD_DIR/hybrid_ipsw"; then
           boot_blk="$(ls -t "$ENGINE_DIR/block"/*restore-shcblock*.bin "$ENGINE_DIR/block"/*shcblock*.bin 2>/dev/null | head -n 1 || true)"
         fi
       fi
@@ -1155,30 +1182,61 @@ cmd_install() {
         echo "[*] Starting NAND restore (if exploit pauses >10s, briefly replug USB for 1 second)..."
         mkdir -p "$ENGINE_DIR/image4"
         local tss_hash_tmp="$ENGINE_DIR/image4/.pending-boot-manifest-hash.hex"
-        rm -f "$tss_hash_tmp"
+        rm -f "$tss_hash_tmp" "$LOCAL_API_DIR/.tss_hash_out"
+        mkdir -p "$LOCAL_API_DIR"
+        printf '%s\n' "$tss_hash_tmp" > "$LOCAL_API_DIR/.tss_hash_out"
         if YIGITZRA1N_TSS_HASH_OUT="$tss_hash_tmp" \
-          DYLD_INSERT_LIBRARIES="$BUILD_DIR/bin/fast_dns.dylib" \
-          run_engine_clean ./bin/engine_restore -y -o --allow-unsupport "$restore_blk_flag" "$boot_blk" "$BUILD_DIR/hybrid_ipsw"; then
+          run_engine_with_fast_dns ./bin/engine_restore -y -o --allow-unsupport "$restore_blk_flag" "$boot_blk" "$BUILD_DIR/hybrid_ipsw"; then
+          rm -f "$LOCAL_API_DIR/.tss_hash_out"
           echo "[+] Hybrid iOS 16.7.16 NAND restore completed!"
           if [[ -s "$tss_hash_tmp" ]]; then
+            local cap_ecid="${YIGITZRA1N_DEVICE_ECID_DEC:-}"
+            local newest_sep=""
+            if [[ -n "$cap_ecid" ]]; then
+              newest_sep="$(ls -t "$ENGINE_DIR/image4/${cap_ecid}"-*-signed-SEP.img4 2>/dev/null | head -n 1 || true)"
+            fi
+            if [[ -z "$newest_sep" ]]; then
+              newest_sep="$(ls -t "$ENGINE_DIR/image4"/*-signed-SEP.img4 2>/dev/null | head -n 1 || true)"
+              [[ -z "$cap_ecid" && -n "$newest_sep" ]] && cap_ecid="$(basename "$newest_sep" | cut -d- -f1)"
+            fi
             local cap_hash=""
-            cap_hash="$(tr -d '[:space:]' < "$tss_hash_tmp" | tr '[:lower:]' '[:upper:]')"
+            cap_hash="$("$VENV_PY" - "$tss_hash_tmp" "$newest_sep" <<'PY' 2>/dev/null || true
+import hashlib, re, sys
+from pathlib import Path
+
+cands = []
+for ln in Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore").splitlines():
+    h = re.sub(r"\s+", "", ln).upper()
+    if re.fullmatch(r"[0-9A-F]{40}", h) and h not in cands:
+        cands.append(h)
+
+sep_sha1 = ""
+sep_p = Path(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
+if sep_p and sep_p.is_file():
+    try:
+        import pyimg4
+        im = pyimg4.IMG4(sep_p.read_bytes())
+        if im.im4m:
+            sep_sha1 = hashlib.sha1(im.im4m.output()).hexdigest().upper()
+    except Exception:
+        pass
+
+for h in cands:
+    if h != sep_sha1:
+        print(h)
+        break
+PY
+)"
             if [[ "$cap_hash" =~ ^[0-9A-F]{40}$ ]]; then
-              local cap_ecid="${YIGITZRA1N_DEVICE_ECID_DEC:-}"
-              if [[ -z "$cap_ecid" ]]; then
-                local newest_sep=""
-                newest_sep="$(ls -t "$ENGINE_DIR/image4"/*-signed-SEP.img4 2>/dev/null | head -n 1 || true)"
-                [[ -n "$newest_sep" ]] && cap_ecid="$(basename "$newest_sep" | cut -d- -f1)"
-              fi
               local dst_hash="$ENGINE_DIR/image4/${cap_ecid:+${cap_ecid}-}boot-manifest-hash.hex"
               printf '%s\n' "$cap_hash" > "$dst_hash"
               echo "[+] Saved Preboot boot-manifest-hash ($cap_hash) -> $(basename "$dst_hash")"
             fi
           fi
-          rm -f "$tss_hash_tmp"
+          rm -f "$tss_hash_tmp" "$LOCAL_API_DIR/.tss_hash_out"
           break
         fi
-        rm -f "$tss_hash_tmp"
+        rm -f "$tss_hash_tmp" "$LOCAL_API_DIR/.tss_hash_out"
       fi
       local step2_err=""
       step2_err="$(collect_engine_failure_detail)"
@@ -1226,8 +1284,7 @@ cmd_install() {
       prompt_dfu "STEP 3/3 — Capture PTE Boot Block (DFU #3)"
       echo "[*] Acquiring A9 PTE boot block via iBSS/iBEC PongoOS (no NAND iBoot dependency)..."
       if enter_pwndfu_clean; then
-        if DYLD_INSERT_LIBRARIES="$BUILD_DIR/bin/fast_dns.dylib" \
-          run_engine_clean ./bin/engine_restore -y --allow-unsupport --load-shcblock "$post_shc" --get-pteblock "$BUILD_DIR/hybrid_ipsw"; then
+        if run_engine_with_fast_dns ./bin/engine_restore -y --allow-unsupport --load-shcblock "$post_shc" --get-pteblock "$BUILD_DIR/hybrid_ipsw"; then
           pte_blk="$(ls -t "$ENGINE_DIR/block"/*pteblock*.bin 2>/dev/null | head -n 1 || true)"
         fi
       fi
@@ -1263,7 +1320,7 @@ cmd_install() {
 cmd_boot() {
   TELEMETRY_STEP="BOOT"
   echo "[*] Preparing yigitzra1n tethered boot..."
-  if [[ "$ROOT_DIR" == "$HOME/Desktop"* || "$ROOT_DIR" == "$HOME/Documents"* ]]; then
+  if [[ "$(uname -s)" == "Darwin" ]] && [[ "$ROOT_DIR" == "$HOME/Desktop"* || "$ROOT_DIR" == "$HOME/Documents"* ]]; then
     local dl_cnt=""
     dl_cnt="$(python3 -c 'import os,sys; f=0x40000000; print(sum(1 for dp,_,fn in os.walk(sys.argv[1]) for x in fn if (os.lstat(os.path.join(dp,x)).st_flags & f)))' "$BUILD_DIR" 2>/dev/null || echo 0)"
     if [[ "${dl_cnt:-0}" -gt 0 ]]; then
@@ -1485,7 +1542,14 @@ cmd_fetch_preboot() {
   }
   trap cleanup_fetch_preboot EXIT
 
-  while lsof -iTCP:"$ssh_port" -sTCP:LISTEN >/dev/null 2>&1; do
+  _is_local_port_busy() {
+    if [[ "$(uname -s)" == "Darwin" ]] && command -v lsof >/dev/null 2>&1; then
+      lsof -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+    else
+      python3 -c "import socket,sys; s=socket.socket(); rc=s.connect_ex(('127.0.0.1',int(sys.argv[1]))); s.close(); sys.exit(0 if rc==0 else 1)" "$1"
+    fi
+  }
+  while _is_local_port_busy "$ssh_port"; do
     ssh_port=$((ssh_port + 1))
   done
   if iproxy --help 2>&1 | grep -q "LOCAL_PORT:DEVICE_PORT"; then
@@ -1692,7 +1756,14 @@ cmd_uninstall() {
   }
   trap cleanup_uninstall EXIT
 
-  while lsof -iTCP:"$ssh_port" -sTCP:LISTEN >/dev/null 2>&1; do
+  _is_local_port_busy() {
+    if [[ "$(uname -s)" == "Darwin" ]] && command -v lsof >/dev/null 2>&1; then
+      lsof -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+    else
+      python3 -c "import socket,sys; s=socket.socket(); rc=s.connect_ex(('127.0.0.1',int(sys.argv[1]))); s.close(); sys.exit(0 if rc==0 else 1)" "$1"
+    fi
+  }
+  while _is_local_port_busy "$ssh_port"; do
     ssh_port=$((ssh_port + 1))
   done
   echo "[*] Starting USB port forward (127.0.0.1:${ssh_port} -> :22)..."
@@ -1792,7 +1863,7 @@ cmd_message() {
     echo "======================================================================"
     echo "  Send a Direct Message to Yigit (bug report, result, or feedback)"
     echo "======================================================================"
-    echo "  I read every message! Max 600 characters (empty input cancels)."
+    echo "  Max 1500 characters (empty input cancels). Use --name <handle> once to tag your name."
     printf "  Message: "
     IFS= read -r msg_text || true
   else
@@ -1803,7 +1874,7 @@ cmd_message() {
     echo "[*] Cancelled (empty message)."
     return 0
   fi
-  telemetry_send_message "$msg_text" "cli"
+  telemetry_send_message "$msg_text" "cli" "$SENDER_NAME"
 }
 
 cmd_messages() {
@@ -1812,8 +1883,20 @@ cmd_messages() {
 }
 
 cmd_clean() {
-  echo "[*] Removing $BUILD_DIR (keeping ipsw/ and .cache/)..."
+  echo "[*] Removing $BUILD_DIR (keeping ipsw/, .cache/, and saved device boot blocks)..."
+  local keep_tmp=""
+  if [[ -d "$ENGINE_DIR/block" || -d "$ENGINE_DIR/image4" ]]; then
+    keep_tmp="$(mktemp -d "${TMPDIR:-/tmp}/yigitzra1n_keep_blocks.XXXXXX")"
+    [[ -d "$ENGINE_DIR/block" ]] && cp -a "$ENGINE_DIR/block" "$keep_tmp/block"
+    [[ -d "$ENGINE_DIR/image4" ]] && cp -a "$ENGINE_DIR/image4" "$keep_tmp/image4"
+  fi
   rm -rf "$BUILD_DIR"
+  if [[ -n "$keep_tmp" ]]; then
+    mkdir -p "$ENGINE_DIR"
+    [[ -d "$keep_tmp/block" ]] && mv "$keep_tmp/block" "$ENGINE_DIR/block"
+    [[ -d "$keep_tmp/image4" ]] && mv "$keep_tmp/image4" "$ENGINE_DIR/image4"
+    rm -rf "$keep_tmp"
+  fi
   echo "[+] Clean complete."
 }
 
@@ -1901,11 +1984,56 @@ ensure_local_sshd_launcher() {
     return 0
   fi
   echo ">>> Building ios16_sshd_launcher..."
-  if clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
-       "$src_c" -o "$out_bin" 2>/dev/null || \
-     clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
-       -Wl,-ld_classic "$src_c" -o "$out_bin"; then
-    codesign -f -s - --entitlements "$ent_plist" "$out_bin" >/dev/null 2>&1 || true
+  if [[ "$HOST_OS" == "Darwin" ]]; then
+    if clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
+         "$src_c" -o "$out_bin" 2>/dev/null || \
+       clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
+         -Wl,-ld_classic "$src_c" -o "$out_bin"; then
+      codesign -f -s - --entitlements "$ent_plist" "$out_bin" >/dev/null 2>&1 || true
+    fi
+  else
+    if clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -fuse-ld=lld -O2 -Wall -Wextra \
+         "$src_c" -o "$out_bin"; then
+      local ldid_bin=""
+      ldid_bin="$(command -v ldid 2>/dev/null || printf '%s' "$ROOT_DIR/tools/host_bin/linux-x86_64/ldid")"
+      "$ldid_bin" -Iios16_sshd_launcher "-S${ent_plist}" -Hsha256 "$out_bin" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
+ensure_local_photosposterfix() {
+  local out_dylib="$BUILD_DIR/bin/libn71m_photosposterfix.dylib"
+  local src_m="$ROOT_DIR/src/libn71m_photosposterfix.m"
+  if [[ -f "$out_dylib" && ! "$src_m" -nt "$out_dylib" ]]; then
+    return 0
+  fi
+  mkdir -p "$BUILD_DIR/bin"
+  local ios_sdk=""
+  ios_sdk="$(python3 "$ROOT_DIR/scripts/prepare_ios_sdk.py" "$ROOT_DIR" 2>/dev/null || true)"
+  if [[ -z "$ios_sdk" ]]; then
+    return 0
+  fi
+  echo ">>> Building libn71m_photosposterfix.dylib..."
+  if [[ "$HOST_OS" == "Darwin" ]]; then
+    if clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
+         -dynamiclib -fobjc-arc -framework Foundation -Wl,-no_warn_inits \
+         -install_name /usr/lib/libn71m_photosposterfix.dylib \
+         "$src_m" -o "$out_dylib" 2>/dev/null || \
+       clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
+         -dynamiclib -fobjc-arc -framework Foundation -Wl,-no_warn_inits -Wl,-ld_classic \
+         -install_name /usr/lib/libn71m_photosposterfix.dylib \
+         "$src_m" -o "$out_dylib"; then
+      codesign -f -s - "$out_dylib" >/dev/null 2>&1 || true
+    fi
+  else
+    if clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -fuse-ld=lld -O2 -Wall -Wextra \
+         -dynamiclib -fobjc-arc -framework Foundation -Wl,-no_warn_inits \
+         -install_name /usr/lib/libn71m_photosposterfix.dylib \
+         "$src_m" -o "$out_dylib"; then
+      local ldid_bin=""
+      ldid_bin="$(command -v ldid 2>/dev/null || printf '%s' "$ROOT_DIR/tools/host_bin/linux-x86_64/ldid")"
+      "$ldid_bin" -Ilibn71m_photosposterfix.dylib -S -Hsha256 "$out_dylib" >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -1920,10 +2048,14 @@ cmd_patch() {
 
   if [[ "$RESTORE_PMU" -eq 0 ]]; then
     local need_build=0
-    if [[ "$REBUILD_PMU" -eq 1 ]]; then
+    if [[ "$REBUILD_PMU" -eq 1 || "$FORCE" -eq 1 ]]; then
       need_build=1
     elif ! "$VENV_PY" "$ROOT_DIR/scripts/patch_pmu.py" --root-dir "$ROOT_DIR" --check-local; then
-      need_build=1
+      if "$VENV_PY" "$ROOT_DIR/scripts/patch_pmu.py" --root-dir "$ROOT_DIR" --host "$DEVICE_HOST" --port "$p_port" --check-device-needs-kernel; then
+        need_build=0
+      else
+        need_build=1
+      fi
     fi
 
     if [[ "$need_build" -eq 1 ]]; then
@@ -1976,12 +2108,15 @@ cmd_patch() {
     fi
 
     ensure_local_sshd_launcher
+    ensure_local_photosposterfix
   fi
 
   local pm_args=(--root-dir "$ROOT_DIR" --host "$DEVICE_HOST" --port "$p_port")
   [[ "$RESTORE_PMU" -eq 1 ]] && pm_args+=(--restore)
+  [[ "$REBUILD_PMU" -eq 1 || "$FORCE" -eq 1 ]] && pm_args+=(--force)
   [[ "$SKIP_DOWNLOAD" -eq 1 ]] && pm_args+=(--skip-download)
   [[ -x "$BUILD_DIR/bin/ios16_sshd_launcher" ]] && pm_args+=(--launcher "$BUILD_DIR/bin/ios16_sshd_launcher")
+  [[ -f "$BUILD_DIR/bin/libn71m_photosposterfix.dylib" ]] && pm_args+=(--photos-dylib "$BUILD_DIR/bin/libn71m_photosposterfix.dylib")
   telemetry_run_py "patch_pmu.py" "${pm_args[@]}"
   telemetry_send "install_success" "patch" "PATCH_DONE" "yigitzra1n.sh" "$LINENO" 0 "device_patched" ""
 }
@@ -1990,9 +2125,10 @@ cmd_install_app() {
   TELEMETRY_STEP="INSTALL_APP"
   check_macos_host
   check_cli_tools
+  ensure_python_venv
   local p_port=0
   if [[ "$PORT_EXPLICIT" -eq 1 ]]; then p_port="$DEVICE_PORT"; fi
-  python3 "$ROOT_DIR/scripts/install_yigitzra1n_app.py" \
+  "$VENV_PY" "$ROOT_DIR/scripts/install_yigitzra1n_app.py" \
     --root-dir "$ROOT_DIR" \
     --host "$DEVICE_HOST" \
     --port "$p_port"

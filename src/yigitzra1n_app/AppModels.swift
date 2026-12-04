@@ -1,6 +1,6 @@
 import Foundation
 
-let YIGITZRA1N_APP_VERSION: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
+let YIGITZRA1N_APP_VERSION: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.0"
 let YIGITZRA1N_BUILD_EPOCH: Double = (Bundle.main.object(forInfoDictionaryKey: "Yigitzra1nBuildEpoch") as? NSNumber)?.doubleValue ?? 0
 
 struct TweaksConfig: Codable, Equatable {
@@ -222,6 +222,8 @@ struct TelemetryMessage: Codable, Identifiable {
     var body: String?
     var reply: String?
     var replyTs: Int?
+    var replyReadTs: Int?
+    var senderName: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -230,10 +232,48 @@ struct TelemetryMessage: Codable, Identifiable {
         case body
         case reply
         case replyTs = "reply_ts"
+        case replyReadTs = "reply_read_ts"
+        case senderName = "sender_name"
+    }
+}
+
+struct ChatItem: Codable, Identifiable, Equatable {
+    var uid: String
+    var msgId: Int
+    var sender: String
+    var text: String
+    var ts: Int
+    var readTs: Int?
+    var context: String?
+    var senderName: String?
+
+    var id: String { uid }
+    var isDev: Bool { sender == "dev" }
+
+    enum CodingKeys: String, CodingKey {
+        case uid
+        case msgId = "msg_id"
+        case sender
+        case text
+        case ts
+        case readTs = "read_ts"
+        case context
+        case senderName = "sender_name"
     }
 }
 
 struct TelemetryMessagesResponse: Codable {
     var ok: Bool
     var messages: [TelemetryMessage]?
+    var items: [ChatItem]?
+    var unreadCount: Int?
+    var displayName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case messages
+        case items
+        case unreadCount = "unread_count"
+        case displayName = "display_name"
+    }
 }
