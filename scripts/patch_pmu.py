@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import argparse
 import base64
 import hashlib
@@ -268,8 +269,186 @@ def restore_thermal_ssh(host: str, pw: str, opts: list[str]) -> bool:
         ssh_run(host, pw, opts, "killall -9 thermalmonitord 2>/dev/null || true", timeout=15)
     return restored
 
+def repair_dpkg_status_text(raw: str) -> tuple[str, bool]:
+    norm = raw.replace("\r\n", "\n")
+    out_lines: list[str] = []
+    prev_nonempty = False
+    changed = norm != raw
+    for ln in norm.split("\n"):
+        if prev_nonempty and ln.startswith("Package:"):
+            out_lines.append("")
+            changed = True
+        out_lines.append(ln)
+        prev_nonempty = bool(ln)
+    res = "\n".join(out_lines)
+    if res:
+        if not res.endswith("\n"):
+            res += "\n\n"
+            changed = True
+        elif not res.endswith("\n\n"):
+            res += "\n"
+            changed = True
+    return res, changed
+
+def deploy_sshd_launcher_ssh(host: str, pw: str, opts: list[str], launcher_path: Path) -> bool:
+    if not launcher_path.is_file():
+        return False
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true; mkdir -p /usr/local/libexec", timeout=20)
+    scp_put(host, pw, opts, launcher_path, "/usr/local/libexec/ios16_sshd_launcher.new")
+    r = ssh_run(
+        host,
+        pw,
+        opts,
+        "chmod 755 /usr/local/libexec/ios16_sshd_launcher.new && "
+        "chown 0:0 /usr/local/libexec/ios16_sshd_launcher.new && "
+        "mv -f /usr/local/libexec/ios16_sshd_launcher.new /usr/local/libexec/ios16_sshd_launcher && "
+        "/usr/local/libexec/ios16_sshd_launcher --gmr-daemon",
+        timeout=25,
+    )
+    return r.returncode == 0
+
+def _has_installed_pkg_or_provide(status_text: str, pkg_name: str, provide_name: str) -> bool:
+    for blk in status_text.split("\n\n"):
+        if not blk.strip():
+            continue
+        pkg = ""
+        installed = False
+        provides = ""
+        for ln in blk.splitlines():
+            if ln.startswith("Package:"):
+                pkg = ln.split(":", 1)[1].strip()
+            elif ln.startswith("Status:"):
+                installed = "install ok installed" in ln
+            elif ln.startswith("Provides:"):
+                provides = ln.split(":", 1)[1]
+        if not installed:
+            continue
+        if pkg == pkg_name:
+            return True
+        if provide_name and any(p.strip().split(" ", 1)[0] == provide_name for p in provides.split(",")):
+            return True
+    return False
+
+def _find_or_fetch_libkrw0_tfp0(root_dir: Path, skip_download: bool) -> Path | None:
+    cache_dir = root_dir / ".cache/procursus"
+    debs_dir = cache_dir / "debs"
+    existing = sorted(debs_dir.glob("libkrw0-tfp0_*.deb")) if debs_dir.is_dir() else []
+    if existing:
+        return existing[-1]
+    if skip_download:
+        return None
+    resolver = root_dir / "scripts/resolve_procursus_debs.py"
+    if not resolver.is_file():
+        return None
+    r = subprocess.run(
+        [sys.executable, str(resolver), "--cache-dir", str(cache_dir), "--packages", "libkrw0-tfp0"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if r.returncode != 0:
+        return None
+    existing = sorted(debs_dir.glob("libkrw0-tfp0_*.deb")) if debs_dir.is_dir() else []
+    return existing[-1] if existing else None
+
+def repair_sileo_dpkg_ssh(
+    host: str, pw: str, opts: list[str], root_dir: Path, skip_download: bool = False
+) -> list[str]:
+    notes: list[str] = []
+    status_remote = "/var/jb/Library/dpkg/status"
+    r_chk = ssh_run(host, pw, opts, f'[ -f "{status_remote}" ]', timeout=15)
+    if r_chk.returncode != 0:
+        notes.append("Procursus dpkg status not found yet (skipped)")
+        return notes
+
+    with tempfile.TemporaryDirectory(prefix="yg_dpkg_") as td:
+        local_st = Path(td) / "status"
+        scp_get(host, pw, opts, status_remote, local_st)
+        raw = local_st.read_text(encoding="utf-8", errors="replace")
+        fixed, changed = repair_dpkg_status_text(raw)
+        if changed:
+            fixed_p = Path(td) / "status.ygfix"
+            fixed_p.write_text(fixed, encoding="utf-8")
+            scp_put(host, pw, opts, fixed_p, f"{status_remote}.ygfix")
+            r_mv = ssh_run(
+                host,
+                pw,
+                opts,
+                f'chmod 644 "{status_remote}.ygfix" && chown 0:0 "{status_remote}.ygfix" && mv -f "{status_remote}.ygfix" "{status_remote}" && sync',
+                timeout=20,
+            )
+            if r_mv.returncode == 0:
+                notes.append("Repaired /var/jb/Library/dpkg/status (split glued Package: stanza / fixed EOF newline)")
+            raw = fixed
+
+        if not _has_installed_pkg_or_provide(raw, "libkrw0-tfp0", "libkrw0-plugin"):
+            deb = _find_or_fetch_libkrw0_tfp0(root_dir, skip_download)
+            if deb is not None and deb.is_file():
+                scp_put(host, pw, opts, deb, "/tmp/libkrw0-tfp0.deb")
+                r_ins = ssh_run(
+                    host,
+                    pw,
+                    opts,
+                    'export PATH="/var/jb/usr/local/sbin:/var/jb/usr/local/bin:/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/sbin:/var/jb/bin:$PATH"; '
+                    "dpkg -i /tmp/libkrw0-tfp0.deb && rm -f /tmp/libkrw0-tfp0.deb",
+                    timeout=45,
+                )
+                if r_ins.returncode == 0:
+                    notes.append(f"Installed {deb.name} (provides libkrw0-plugin for Sileo)")
+                else:
+                    ssh_run(host, pw, opts, "rm -f /tmp/libkrw0-tfp0.deb", timeout=10)
+                    notes.append(f"dpkg -i libkrw0-tfp0 returned rc={r_ins.returncode}")
+            else:
+                r_apt = ssh_run(
+                    host,
+                    pw,
+                    opts,
+                    'export PATH="/var/jb/usr/local/sbin:/var/jb/usr/local/bin:/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/sbin:/var/jb/bin:$PATH"; '
+                    'apt-get -o Dpkg::Options::="--force-confdef" --fix-broken install -y',
+                    timeout=90,
+                )
+                if r_apt.returncode == 0:
+                    notes.append("Fixed broken Sileo dependencies via apt-get --fix-broken install")
+        else:
+            notes.append("libkrw0-plugin already satisfied")
+
+    r_aud = ssh_run(
+        host,
+        pw,
+        opts,
+        'export PATH="/var/jb/usr/local/sbin:/var/jb/usr/local/bin:/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/sbin:/var/jb/bin:$PATH"; '
+        "dpkg --audit",
+        timeout=30,
+    )
+    if r_aud.returncode == 0 and not r_aud.stdout.strip():
+        notes.append("dpkg --audit clean")
+    else:
+        ssh_run(
+            host,
+            pw,
+            opts,
+            'export PATH="/var/jb/usr/local/sbin:/var/jb/usr/local/bin:/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/sbin:/var/jb/bin:$PATH"; '
+            "dpkg --configure -a",
+            timeout=60,
+        )
+        r_aud2 = ssh_run(
+            host,
+            pw,
+            opts,
+            'export PATH="/var/jb/usr/local/sbin:/var/jb/usr/local/bin:/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/sbin:/var/jb/bin:$PATH"; '
+            "dpkg --audit",
+            timeout=30,
+        )
+        if r_aud2.returncode == 0 and not r_aud2.stdout.strip():
+            notes.append("dpkg --configure -a & dpkg --audit clean")
+        else:
+            notes.append("dpkg --audit still reported pending items")
+    return notes
+
 def apply_pmu_patch(args: argparse.Namespace) -> None:
-    backup_root = Path(args.root_dir) / "build/backups"
+    root_dir = Path(args.root_dir)
+    backup_root = root_dir / "build/backups"
+    launcher_path = Path(args.launcher) if args.launcher else (root_dir / "build/bin/ios16_sshd_launcher")
     if args.restore:
         print("[1/2] Connecting to booted iOS 16 device over USB SSH...")
         with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=25) as (host, port, pw, opts):
@@ -285,11 +464,11 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
         "n71ap": Path(args.dt_n71ap),
     }
 
-    print("[1/5] Verifying local v2.2 AppleD2255PMU kernelcache...")
+    print("[1/6] Verifying local AppleD2255PMU + Site5 kernelcache...")
     kc_im4p_bytes, kc_dec_sha = verify_v22_kernel_im4p(kc_im4p_path)
     print(f"  [+] Kernelcache OK ({len(kc_im4p_bytes)} B, dec_sha256={kc_dec_sha[:16]})")
 
-    print("[2/5] Connecting to booted iOS 16 device over USB SSH...")
+    print("[2/6] Connecting to booted iOS 16 device over USB SSH...")
     with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=25) as (host, port, pw, opts):
 
         uuid, board = detect_device_info(host, pw, opts)
@@ -302,19 +481,20 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
 
         kc_dst = f"/private/preboot/{uuid}/System/Library/Caches/com.apple.kernelcaches/kernelcache"
         dt_dst = f"/private/preboot/{uuid}/usr/standalone/firmware/devicetree.img4"
+        preboot_updated = False
+        mac_bak = backup_root / f"pmu_{uuid}"
 
         with tempfile.TemporaryDirectory(prefix="yg_pmu_") as td_s:
             td = Path(td_s)
             orig_kc_p = td / "kc_orig.img4"
             orig_dt_p = td / "dt_orig.img4"
 
-            print("[3/5] Pulling current Preboot IMG4s to preserve device IM4M tickets & create backups...")
+            print("[3/6] Pulling current Preboot IMG4s to preserve device IM4M tickets & backups...")
             scp_get(host, pw, opts, kc_dst, orig_kc_p)
             scp_get(host, pw, opts, dt_dst, orig_dt_p)
             orig_kc_bytes = orig_kc_p.read_bytes()
             orig_dt_bytes = orig_dt_p.read_bytes()
 
-            mac_bak = backup_root / f"pmu_{uuid}"
             mac_bak.mkdir(parents=True, exist_ok=True)
             if not (mac_bak / "kernelcache.orig.img4").exists():
                 (mac_bak / "kernelcache.orig.img4").write_bytes(orig_kc_bytes)
@@ -337,7 +517,7 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
             if r_bak.returncode != 0:
                 raise RuntimeError(f"Failed to back up Preboot on device: {r_bak.stderr.strip()}")
 
-            print("[4/5] Packing AppleD2255PMU kernelcache & DeviceTree with device IM4M tickets...")
+            print("[4/6] Checking & installing Preboot kernelcache + DeviceTree...")
             new_kc_bytes = pack_with_ticket(kc_im4p_bytes, orig_kc_bytes, "krnl")
             new_dt_bytes = pack_with_ticket(dt_im4p_bytes, orig_dt_bytes, "dtre")
             new_kc_sha = sha256_bytes(new_kc_bytes)
@@ -346,70 +526,75 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
             orig_dt_sha = sha256_bytes(orig_dt_bytes)
 
             if new_kc_sha == orig_kc_sha and new_dt_sha == orig_dt_sha:
-                print("  [+] Device already has the exact v2.2 AppleD2255PMU kernelcache and DeviceTree.")
-                if apply_thermal_relief_ssh(host, pw, opts):
-                    print("  [+] Applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/).")
-                dev_date = sync_device_clock(host, pw, opts)
-                print(f"  [+] Synced device clock & timed cache ({dev_date}).")
-                return
+                print(f"  [=] Preboot kernelcache ({new_kc_sha[:16]}) & DeviceTree ({new_dt_sha[:16]}) already up to date.")
+            else:
+                new_kc_p = td / "kc_new.img4"
+                new_dt_p = td / "dt_new.img4"
+                new_kc_p.write_bytes(new_kc_bytes)
+                new_dt_p.write_bytes(new_dt_bytes)
 
-            new_kc_p = td / "kc_new.img4"
-            new_dt_p = td / "dt_new.img4"
-            new_kc_p.write_bytes(new_kc_bytes)
-            new_dt_p.write_bytes(new_dt_bytes)
+                scp_put(host, pw, opts, new_kc_p, f"{kc_dst}.new")
+                scp_put(host, pw, opts, new_dt_p, f"{dt_dst}.new")
 
-            print(f"[5/5] Uploading & atomically installing Preboot images (kc={new_kc_sha[:16]}, dt={new_dt_sha[:16]})...")
-            scp_put(host, pw, opts, new_kc_p, f"{kc_dst}.new")
-            scp_put(host, pw, opts, new_dt_p, f"{dt_dst}.new")
+                install_cmd = f"""
+                set -e
+                SHA_BIN=""
+                if [ -x /var/jb/usr/bin/sha256sum ]; then
+                  SHA_BIN="/var/jb/usr/bin/sha256sum"
+                elif command -v sha256sum >/dev/null 2>&1; then
+                  SHA_BIN="$(command -v sha256sum)"
+                else
+                  echo "MISSING_SHA256SUM" >&2
+                  rm -f {kc_dst}.new {dt_dst}.new
+                  exit 1
+                fi
+                KL=$("$SHA_BIN" {kc_dst}.new)
+                DL=$("$SHA_BIN" {dt_dst}.new)
+                KG="${{KL%% *}}"
+                DG="${{DL%% *}}"
+                if [ "$KG" != "{new_kc_sha}" ] || [ "$DG" != "{new_dt_sha}" ]; then
+                  echo "SHA_MISMATCH kc=$KG dt=$DG" >&2
+                  rm -f {kc_dst}.new {dt_dst}.new
+                  exit 1
+                fi
+                chmod 644 {kc_dst}.new {dt_dst}.new
+                chown 0:0 {kc_dst}.new {dt_dst}.new
+                mv -f {kc_dst}.new {kc_dst}
+                mv -f {dt_dst}.new {dt_dst}
+                FLK=$("$SHA_BIN" {kc_dst})
+                FLD=$("$SHA_BIN" {dt_dst})
+                echo "FINAL_KC=${{FLK%% *}}"
+                echo "FINAL_DT=${{FLD%% *}}"
+                sync
+                """
+                r_inst = ssh_run(host, pw, opts, install_cmd, timeout=45)
+                if r_inst.returncode != 0:
+                    raise RuntimeError(f"Preboot atomic install failed:\n{r_inst.stderr.strip()}")
+                if f"FINAL_KC={new_kc_sha}" not in r_inst.stdout or f"FINAL_DT={new_dt_sha}" not in r_inst.stdout:
+                    raise RuntimeError(f"Final SHA verification mismatch:\n{r_inst.stdout}")
+                preboot_updated = True
+                print(f"  [+] Installed & verified kernelcache ({new_kc_sha[:16]}) and DeviceTree ({new_dt_sha[:16]})")
 
-            install_cmd = f"""
-            set -e
-            SHA_BIN=""
-            if [ -x /var/jb/usr/bin/sha256sum ]; then
-              SHA_BIN="/var/jb/usr/bin/sha256sum"
-            elif command -v sha256sum >/dev/null 2>&1; then
-              SHA_BIN="$(command -v sha256sum)"
-            else
-              echo "MISSING_SHA256SUM" >&2
-              rm -f {kc_dst}.new {dt_dst}.new
-              exit 1
-            fi
-            KL=$("$SHA_BIN" {kc_dst}.new)
-            DL=$("$SHA_BIN" {dt_dst}.new)
-            KG="${{KL%% *}}"
-            DG="${{DL%% *}}"
-            if [ "$KG" != "{new_kc_sha}" ] || [ "$DG" != "{new_dt_sha}" ]; then
-              echo "SHA_MISMATCH kc=$KG dt=$DG" >&2
-              rm -f {kc_dst}.new {dt_dst}.new
-              exit 1
-            fi
-            chmod 644 {kc_dst}.new {dt_dst}.new
-            chown 0:0 {kc_dst}.new {dt_dst}.new
-            mv -f {kc_dst}.new {kc_dst}
-            mv -f {dt_dst}.new {dt_dst}
-            FLK=$("$SHA_BIN" {kc_dst})
-            FLD=$("$SHA_BIN" {dt_dst})
-            echo "FINAL_KC=${{FLK%% *}}"
-            echo "FINAL_DT=${{FLD%% *}}"
-            sync
-            """
-            r_inst = ssh_run(host, pw, opts, install_cmd, timeout=45)
-            if r_inst.returncode != 0:
-                raise RuntimeError(f"Preboot atomic install failed:\n{r_inst.stderr.strip()}")
-            if f"FINAL_KC={new_kc_sha}" not in r_inst.stdout or f"FINAL_DT={new_dt_sha}" not in r_inst.stdout:
-                raise RuntimeError(f"Final SHA verification mismatch:\n{r_inst.stdout}")
+        print("[5/6] Applying ThermalMonitor relief & updating ios16_sshd_launcher...")
+        if apply_thermal_relief_ssh(host, pw, opts):
+            print("  [+] Applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/)")
+        if deploy_sshd_launcher_ssh(host, pw, opts, launcher_path):
+            print("  [+] Updated /usr/local/libexec/ios16_sshd_launcher (gmr v7 + dpkg self-heal)")
 
-            if apply_thermal_relief_ssh(host, pw, opts):
-                print("  [+] Applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/)")
-            dev_date = sync_device_clock(host, pw, opts)
-            print(f"  [+] Installed & verified kernelcache ({new_kc_sha[:16]}) and DeviceTree ({new_dt_sha[:16]})")
-            print(f"  [+] Reset timed RTC cache & synced clock ({dev_date})")
-            print(f"  [+] Original backups preserved on device (/var/root/preboot_bak_pmu/) and Mac ({mac_bak})")
-            print("")
-            print("[+] PMU patch complete! Power off your iPhone 6s, enter DFU mode, and run:")
+        print("[6/6] Repairing Sileo / Procursus dpkg database & syncing clock...")
+        for note in repair_sileo_dpkg_ssh(host, pw, opts, root_dir, skip_download=args.skip_download):
+            print(f"  [+] {note}")
+        dev_date = sync_device_clock(host, pw, opts)
+        print(f"  [+] Reset timed RTC cache & synced clock ({dev_date})")
+        print(f"  [+] Preboot backups preserved on device (/var/root/preboot_bak_pmu/) and Mac ({mac_bak})")
+        print("")
+        if preboot_updated:
+            print("[+] All device patches applied! Power off your iPhone 6s, enter DFU mode, and run:")
             print("      yigitzra1n boot")
-            print("    To also install yigitzra1n.app (Dynamic Island, AOD, Wallpapers, Tweaks), run:")
-            print("      yigitzra1n install-app")
+        else:
+            print("[+] All device patches verified/applied (Preboot was already up to date — no reboot required).")
+        print("    To install or update yigitzra1n.app separately, run:")
+        print("      yigitzra1n install-app")
 
 def main() -> None:
     ap = argparse.ArgumentParser()
@@ -417,9 +602,11 @@ def main() -> None:
     ap.add_argument("--kc-im4p", default="")
     ap.add_argument("--dt-n71map", default="")
     ap.add_argument("--dt-n71ap", default="")
+    ap.add_argument("--launcher", default="")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--restore", action="store_true")
+    ap.add_argument("--skip-download", action="store_true")
     ap.add_argument("--check-local", action="store_true")
     args = ap.parse_args()
 

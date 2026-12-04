@@ -37,6 +37,120 @@ extern char **environ;
 
 static const char GMR_DAEMON_MARKER[] __attribute__((used)) = "yigitzra1n_gmr_daemon_v7";
 
+static void repair_dpkg_status(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (16 * 1024 * 1024)) {
+        return;
+    }
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return;
+
+    size_t sz = (size_t)st.st_size;
+    char *in_buf = (char *)malloc(sz + 1);
+    if (!in_buf) {
+        close(fd);
+        return;
+    }
+    size_t got = 0;
+    while (got < sz) {
+        ssize_t n = read(fd, in_buf + got, sz - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got == 0) {
+        free(in_buf);
+        return;
+    }
+    in_buf[got] = '\0';
+
+    char *out_buf = (char *)malloc(got * 2 + 8);
+    if (!out_buf) {
+        free(in_buf);
+        return;
+    }
+
+    size_t out_len = 0;
+    size_t pos = 0;
+    int prev_nonempty = 0;
+    int changed = 0;
+    while (pos < got) {
+        size_t line_start = pos;
+        while (pos < got && in_buf[pos] != '\n') pos++;
+        size_t line_len = pos - line_start;
+        int has_nl = (pos < got && in_buf[pos] == '\n');
+        if (has_nl) pos++;
+
+        size_t cmp_len = line_len;
+        if (cmp_len > 0 && in_buf[line_start + cmp_len - 1] == '\r') cmp_len--;
+
+        if (prev_nonempty && cmp_len >= 8 && memcmp(in_buf + line_start, "Package:", 8) == 0) {
+            out_buf[out_len++] = '\n';
+            changed = 1;
+        }
+        if (line_len > 0) {
+            memcpy(out_buf + out_len, in_buf + line_start, line_len);
+            out_len += line_len;
+        }
+        if (has_nl) {
+            out_buf[out_len++] = '\n';
+        }
+        prev_nonempty = (cmp_len > 0);
+    }
+
+    if (out_len > 0) {
+        if (out_buf[out_len - 1] != '\n') {
+            out_buf[out_len++] = '\n';
+            out_buf[out_len++] = '\n';
+            changed = 1;
+        } else if (out_len < 2 || out_buf[out_len - 2] != '\n') {
+            out_buf[out_len++] = '\n';
+            changed = 1;
+        }
+    }
+
+    free(in_buf);
+    if (!changed) {
+        free(out_buf);
+        return;
+    }
+
+    char tmp_path[PATH_MAX];
+    int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.ygfix", path);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) {
+        free(out_buf);
+        return;
+    }
+    int wfd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (wfd < 0) {
+        free(out_buf);
+        return;
+    }
+    size_t off = 0;
+    int ok = 1;
+    while (off < out_len) {
+        ssize_t n = write(wfd, out_buf + off, out_len - off);
+        if (n <= 0) {
+            ok = 0;
+            break;
+        }
+        off += (size_t)n;
+    }
+    if (ok) fsync(wfd);
+    close(wfd);
+    free(out_buf);
+
+    if (ok) {
+        chmod(tmp_path, 0644);
+        chown(tmp_path, 0, 0);
+        if (rename(tmp_path, path) != 0) {
+            unlink(tmp_path);
+        }
+    } else {
+        unlink(tmp_path);
+    }
+}
+
 static void mkdir_p(const char *path, mode_t mode) {
     char tmp[PATH_MAX];
     snprintf(tmp, sizeof(tmp), "%s", path);
@@ -553,6 +667,8 @@ int main(int argc, char **argv) {
         touch_marker("/private/var/jb/.procursus_strapped");
     }
 
+    repair_dpkg_status("/private/var/jb/Library/dpkg/status");
+
     mkdir_p("/private/var/jb/var/mobile/Library/Caches", 0755);
     mkdir_p("/private/var/jb/var/mobile/Library/Preferences", 0755);
     chown("/private/var/jb/var/mobile", 501, 501);
@@ -583,6 +699,7 @@ int main(int argc, char **argv) {
                 access("/var/jb/usr/libexec/firmware", X_OK) == 0) {
                 char *fw_args[] = { "/var/jb/usr/libexec/firmware", NULL };
                 if (run_cmd("/var/jb/usr/libexec/firmware", fw_args) == 0) {
+                    repair_dpkg_status("/private/var/jb/Library/dpkg/status");
                     touch_marker("/private/var/jb/.yigitzra1n_fw_ready");
                 }
             }

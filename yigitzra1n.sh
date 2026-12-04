@@ -122,58 +122,39 @@ ORIG_ARGS=("$@")
 
 usage() {
   cat <<'EOF'
-yigitzra1n v2.3 — iOS 16.7.16 (20H392) for iPhone 6s (Real SEP + AppleD2255PMU + Mav13 Baseband + Official Apple Activation + yigitzra1n.app)
-
-Prerequisite: Your iPhone 6s must be running iOS 15.8.8 (19H422) before installation.
+yigitzra1n v2.3 — iOS 16.7.16 (20H392) for iPhone 6s (Real SEP + AppleD2255PMU + Baseband + yigitzra1n.app)
+Prerequisite: Your iPhone 6s must be running stock iOS 15.8.8 (19H422) before installation.
 
 Commands:
-  doctor        Check macOS tools, Brew packages, Python venv, host tools, IPSWs & connected device.
-  prepare       Download (or reuse from ipsw/, symlinks supported) the 3 stock Apple IPSWs
-                and build all patched images (kernel + AppleD2255PMU + Mav13 baseband, DeviceTree, RamDisks, Hybrid RootFS + fairplayd.H2 + yigitzra1n.app + Health.app).
-  install       Interactive guided restore & PTE boot-block setup (prompts for DFU mode; flashes Mav13 baseband + FDR + SEP).
-  boot          Two-stage tethered boot into iOS 16.7.16 (boots cleanly with logo by default;
-                mounts livefs R/W by default; pass --verbose for kernel text or --sealed-ssv for read-only SSV).
-  patch-pmu     Upgrade an existing v2.0/v2.1 iOS 16 device over USB SSH with AppleD2255PMU
-                (~3x faster boot & clean shutdown; pass --restore to revert or --rebuild to force rebuild).
-  install-app   Install/update yigitzra1n.app, SpringBoard companion tweak, gmr v7 & thermal fix on an existing iOS 16 device over USB SSH.
-  sideload      Native IPA sideloader over USB SSH (`sideload <app.ipa> | --list | --uninstall <id>`).
-  panic-check   Pull all panic-full*.ips logs from the connected iOS 16 device to your Mac.
-  panic-send    Pull, zip, and send device panic-full logs to the developer after confirmation.
-  export-block  Export your saved PTE/SHC boot block to a backup path (`export-block [path]`).
-  import-block  Import a backed-up PTE/SHC boot block (`import-block <file.bin>`).
-  ssh-ramdisk   Boot the maintenance OpenSSH RamDisk (port 22 over USB via iproxy).
-  fetch-preboot Read and cache the device's /private/preboot/active UUID via SSH RamDisk
-                (only needed for emergency --ibec-sep fallback without NAND iBoot).
-  uninstall     Reset the iOS 16 APFS container (/dev/disk0s1) via SSH RamDisk so
-                stock iOS 15.8.8 restores cleanly without iTunes/Finder Error 9.
-  message       Send a direct bug report, result, or thank-you message to Yigit (I read them!).
-  messages      View your sent messages and check for developer replies.
-  version       Show local and latest GitHub yigitzra1n v2 version info.
-  update        Self-update yigitzra1n v2 directly from GitHub (v2 branch).
-  clean         Remove build/ artifacts on your Mac (keeps ipsw/ and .cache/; does not touch device).
+  doctor        Check Mac tools, IPSWs & connected device.
+  prepare       Download stock IPSWs and build all patched iOS 16.7.16 images.
+  install       Guided DFU restore & boot-block setup.
+  boot          Tethered boot into iOS 16.7.16 (--verbose, --sealed-ssv).
+  patch         Apply all system patches over USB SSH (PMU/Site5 kernel, DeviceTree,
+                Thermal, Sileo/dpkg & launcher; --restore, --rebuild).
+  install-app   Install or update yigitzra1n.app & SpringBoard tweak over USB SSH.
+  sideload      Sideload an IPA over USB (`sideload <app.ipa> | --list | --uninstall <id>`).
+  panic-check   Pull panic-full*.ips logs from device (`panic-send` uploads to developer).
+  export-block  Back up saved boot block (`import-block <file.bin>` restores it).
+  ssh-ramdisk   Boot maintenance OpenSSH RamDisk (`root@127.0.0.1 -p 2222`).
+  uninstall     Reset APFS container so stock iOS 15.8.8 restores without Error 9.
+  message       Send a message or bug report to Yigit (`messages` checks replies).
+  update        Self-update yigitzra1n from GitHub (`version` shows version info).
+  clean         Remove Mac build/ artifacts (keeps ipsw/ and .cache/).
 
 Options:
   --ipsw-dir DIR     Custom directory containing the 3 stock Apple IPSWs (default: ./ipsw)
-  --skip-download    Fail instead of downloading missing IPSWs/assets
-  --force            Override unsupported CPID safety guard
-  --no-update        Skip automatic GitHub update check on startup
-  --quiet, -q        Disable verbose kernel boot console (-v, default)
-  --verbose          Enable verbose kernel boot console (-v)
-  --restore          Restore original Preboot backup in `patch-pmu`
-  --rebuild          Force rebuilding kernelcache & DeviceTree in `patch-pmu`
-  --skip-ssv, -skip-ssv
-                     Disable APFS SSV snapshot selection and mount livefs R/W on boot (default)
+  --verbose          Show verbose kernel boot console (-v) during `boot`
   --sealed-ssv       Boot from read-only sealed APFS SSV snapshot instead of livefs R/W
-  --block PATH       Explicit path to device boot block (.bin)
-  --boot-args STR    Custom kernel boot-args for `boot`
-  --boot-manifest-hash HEX
-                     Explicit 40-char Preboot UUID for emergency --ibec-sep fallback (also cached)
+  --restore          Restore original Preboot & ThermalMonitor backups in `patch`
+  --rebuild          Force rebuilding kernelcache & DeviceTree in `patch`
   --host IP          SSH host (default: 127.0.0.1)
   --port PORT        SSH port (default: auto USB iproxy)
-  --out PATH         Destination directory/file for `panic-check` or `export-block`
-  --yes, -y          Confirm prompt non-interactively (e.g. `panic-send`)
-  --list             List non-stock apps in /Applications (`sideload --list`)
-  --uninstall NAME   Remove a sideloaded app by name or bundle ID (`sideload --uninstall ...`)
+  --out PATH         Output path for `panic-check` or `export-block`
+  --yes, -y          Skip interactive confirmation prompts
+  --skip-download    Fail instead of downloading missing IPSWs/assets
+  --no-update        Skip automatic GitHub update check on startup
+  --force            Override unsupported CPID safety guard
 EOF
 }
 
@@ -1906,8 +1887,30 @@ cmd_sideload() {
   python3 "$ROOT_DIR/scripts/sideload_ipa.py" "${args[@]}"
 }
 
-cmd_patch_pmu() {
-  TELEMETRY_STEP="PATCH_PMU"
+ensure_local_sshd_launcher() {
+  local out_bin="$BUILD_DIR/bin/ios16_sshd_launcher"
+  local src_c="$ROOT_DIR/src/ios16_sshd_launcher.c"
+  local ent_plist="$ROOT_DIR/entitlements/sshd_launcher.entitlements.plist"
+  if [[ -x "$out_bin" && ! "$src_c" -nt "$out_bin" ]]; then
+    return 0
+  fi
+  mkdir -p "$BUILD_DIR/bin"
+  local ios_sdk=""
+  ios_sdk="$(python3 "$ROOT_DIR/scripts/prepare_ios_sdk.py" "$ROOT_DIR" 2>/dev/null || true)"
+  if [[ -z "$ios_sdk" ]]; then
+    return 0
+  fi
+  echo ">>> Building ios16_sshd_launcher..."
+  if clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
+       "$src_c" -o "$out_bin" 2>/dev/null || \
+     clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
+       -Wl,-ld_classic "$src_c" -o "$out_bin"; then
+    codesign -f -s - --entitlements "$ent_plist" "$out_bin" >/dev/null 2>&1 || true
+  fi
+}
+
+cmd_patch() {
+  TELEMETRY_STEP="PATCH"
   check_macos_host
   check_cli_tools
   ensure_python_venv
@@ -1924,7 +1927,7 @@ cmd_patch_pmu() {
     fi
 
     if [[ "$need_build" -eq 1 ]]; then
-      echo ">>> Building v2.2 AppleD2255PMU kernelcache & DeviceTree (TSMC + Samsung)..."
+      echo ">>> Building AppleD2255PMU + Site5 kernelcache & DeviceTree (TSMC + Samsung)..."
       local ipsw_1588="" ipsw_ipad5=""
       ipsw_1588="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_6S_1588_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
       ipsw_ipad5="$(find -L "$IPSW_DIR" -maxdepth 2 -type f -name "$IPSW_IPAD5_16716_GLOB" ! -name "*.part" 2>/dev/null | head -n 1 || true)"
@@ -1971,12 +1974,16 @@ cmd_patch_pmu() {
         cp -f "$BUILD_DIR/DeviceTree.n71ap.im4p" "$BUILD_DIR/ssh_ramdisk_ipsw/Firmware/all_flash/DeviceTree.n71ap.im4p"
       fi
     fi
+
+    ensure_local_sshd_launcher
   fi
 
   local pm_args=(--root-dir "$ROOT_DIR" --host "$DEVICE_HOST" --port "$p_port")
   [[ "$RESTORE_PMU" -eq 1 ]] && pm_args+=(--restore)
+  [[ "$SKIP_DOWNLOAD" -eq 1 ]] && pm_args+=(--skip-download)
+  [[ -x "$BUILD_DIR/bin/ios16_sshd_launcher" ]] && pm_args+=(--launcher "$BUILD_DIR/bin/ios16_sshd_launcher")
   telemetry_run_py "patch_pmu.py" "${pm_args[@]}"
-  telemetry_send "install_success" "patch-pmu" "PATCH_PMU_DONE" "yigitzra1n.sh" "$LINENO" 0 "pmu_patched" ""
+  telemetry_send "install_success" "patch" "PATCH_DONE" "yigitzra1n.sh" "$LINENO" 0 "device_patched" ""
 }
 
 cmd_install_app() {
@@ -1996,7 +2003,7 @@ case "$CMD" in
   prepare)      cmd_prepare ;;
   install)      cmd_install ;;
   boot)         cmd_boot ;;
-  patch-pmu|patch_pmu) cmd_patch_pmu ;;
+  patch|patch-all|patch_all|patch-pmu|patch_pmu|patch-sileo|patch_sileo|patch-thermal|patch_thermal|fix-sileo|fix_sileo) cmd_patch ;;
   install-app|install_app) cmd_install_app ;;
   sideload)     cmd_sideload ;;
   panic-check)  cmd_panic_check ;;

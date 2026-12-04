@@ -91,22 +91,22 @@ Whenever the phone powers off completely, put it into DFU mode and run:
 - Show verbose kernel boot text: `./yigitzra1n.sh boot --verbose`
 - Boot with a read-only sealed SSV snapshot: `./yigitzra1n.sh boot --sealed-ssv`
 
-### Upgrading an existing v2.0–v2.2 device (`patch-pmu` & `install-app`)
+### Upgrading an existing v2.0–v2.3 device (`patch` & `install-app`)
 
-If you already installed yigitzra1n v2.0–v2.2, you don't need to wipe or reinstall to get `AppleD2255PMU`, ThermalMonitor throttling relief, and `yigitzra1n.app`. Update the tool, plug in your booted iOS 16 iPhone 6s over USB, and run:
+If you already installed yigitzra1n v2.0–v2.3, you don't need to wipe or reinstall to get all latest system patches (`AppleD2255PMU` + Site5 kernel fix, ThermalMonitor throttling relief, Sileo/`dpkg` repair + `libkrw0-tfp0`, updated launcher) or `yigitzra1n.app`. Update the tool, plug in your booted iOS 16 iPhone 6s over USB, and run:
 
 ```bash
 ./yigitzra1n.sh update
-./yigitzra1n.sh patch-pmu
+./yigitzra1n.sh patch
 ./yigitzra1n.sh install-app
 ```
 
-- `patch-pmu` builds the `AppleD2255PMU` kernelcache and DeviceTree, backs up your existing Preboot images, preserves your device `IM4M` tickets, applies ThermalMonitor throttling relief (with `.orig` backups), installs over USB SSH, and resets the RTC/clock cache. Pass `--restore` to revert or `--rebuild` to force a fresh rebuild.
+- `patch` applies all system patches in one pass over USB SSH: `AppleD2255PMU` + Site5 kernelcache and DeviceTree (preserving your device `IM4M` tickets with Preboot backups), ThermalMonitor throttling relief (with `.orig` backups), updated `ios16_sshd_launcher`, Sileo `dpkg/status` & `libkrw0-tfp0` repair, and RTC/clock sync. Pass `--restore` to revert or `--rebuild` to force a fresh rebuild.
 - `install-app` installs or updates `yigitzra1n.app`, `libyigitzra1n_sb.dylib` (weak-injected into SpringBoard with backup), `ios16_sshd_launcher` v7 (boot tweak persistence), Mac-synced anonymous message ID, and ThermalMonitor relief.
 
 ## Other Commands
 
-- `./yigitzra1n.sh patch-pmu` — Apply the `AppleD2255PMU` + ThermalMonitor upgrade to an existing v2.0–v2.2 device over USB SSH (`--restore`, `--rebuild`).
+- `./yigitzra1n.sh patch` — Apply all system patches (PMU/Site5 kernel, DeviceTree, Thermal, Sileo/dpkg & launcher) to an existing device over USB SSH (`--restore`, `--rebuild`).
 - `./yigitzra1n.sh install-app` — Install or update `yigitzra1n.app` and the SpringBoard companion tweak over USB SSH.
 - `./yigitzra1n.sh export-block` — Back up your device-specific boot block *(recommended)*.
 - `./yigitzra1n.sh import-block <file.bin>` — Restore a backed-up boot block.
@@ -240,22 +240,22 @@ Telefon tamamen kapandığında DFU moduna alıp şu komutu çalıştırın:
 - Açılıştaki sistem yazılarını görmek için: `./yigitzra1n.sh boot --verbose`
 - Salt-okunur mühürlü SSV ile açmak için: `./yigitzra1n.sh boot --sealed-ssv`
 
-### Mevcut v2.0–v2.2 kurulumunu yükseltme (`patch-pmu` & `install-app`)
+### Mevcut v2.0–v2.3 kurulumunu yükseltme (`patch` & `install-app`)
 
-Telefonunuzda zaten yigitzra1n v2.0–v2.2 kuruluysa `AppleD2255PMU`, termal kısma düzeltmesi ve `yigitzra1n.app` için sıfırdan kurulum yapmanıza gerek yok. Aracı güncelleyip açık iOS 16 cihazınızı USB ile bağlayın ve çalıştırın:
+Telefonunuzda zaten yigitzra1n v2.0–v2.3 kuruluysa güncel tüm sistem yamalarını (`AppleD2255PMU` + Site5 çekirdek düzeltmesi, termal kısma, Sileo/`dpkg` onarımı + `libkrw0-tfp0`, güncel launcher) ve `yigitzra1n.app` uygulamasını almak için sıfırdan kurulum yapmanıza gerek yok. Aracı güncelleyip açık iOS 16 cihazınızı USB ile bağlayın ve çalıştırın:
 
 ```bash
 ./yigitzra1n.sh update
-./yigitzra1n.sh patch-pmu
+./yigitzra1n.sh patch
 ./yigitzra1n.sh install-app
 ```
 
-- `patch-pmu` `AppleD2255PMU` çekirdeğini ve DeviceTree'yi hazırlar, mevcut Preboot dosyalarınızı yedekler, cihazınızın `IM4M` biletlerini koruyarak USB SSH üzerinden yazar, termal kısıtlama düzeltmesini (`.orig` yedeğiyle) uygular ve RTC/saat önbelleğini sıfırlar (`--restore` ile geri dönebilir, `--rebuild` ile yeniden derleyebilirsiniz).
+- `patch` tek seferde tüm sistem yamalarını USB SSH üzerinden uygular: `AppleD2255PMU` + Site5 çekirdeği ve DeviceTree (Preboot yedeği alıp `IM4M` biletlerini koruyarak), termal kısıtlama düzeltmesi (`.orig` yedeğiyle), güncel `ios16_sshd_launcher`, Sileo `dpkg/status` & `libkrw0-tfp0` onarımı ve RTC/saat eşitleme (`--restore` ile geri dönebilir, `--rebuild` ile yeniden derleyebilirsiniz).
 - `install-app` `yigitzra1n.app` uygulamasını, `libyigitzra1n_sb.dylib` yamasını (SpringBoard weak injection + yedek), `ios16_sshd_launcher` v7'yi (reboot sonrası ayar kalıcılığı), Mac anonim mesaj kimliğini ve termal düzeltmeyi tek komutla kurar/günceller.
 
 ## Diğer Komutlar
 
-- `./yigitzra1n.sh patch-pmu` — Mevcut v2.0–v2.2 kurulumuna USB SSH üzerinden `AppleD2255PMU` + termal düzeltme yükseltmesi uygular (`--restore`, `--rebuild`).
+- `./yigitzra1n.sh patch` — Mevcut cihaza USB SSH üzerinden tüm sistem yamalarını (PMU/Site5 çekirdek, DeviceTree, termal, Sileo/dpkg ve launcher) tek komutla uygular (`--restore`, `--rebuild`).
 - `./yigitzra1n.sh install-app` — Mevcut iOS 16 cihazına USB SSH üzerinden `yigitzra1n.app` ve SpringBoard yamasını kurar/günceller.
 - `./yigitzra1n.sh export-block` — Cihazınıza özel boot bloğunu yedekler *(yedeğini almanız iyi olur)*.
 - `./yigitzra1n.sh import-block <dosya.bin>` — Yedeklediğiniz boot bloğunu geri yükler.

@@ -224,11 +224,20 @@ def upsert_dpkg_metadata(jb_root: Path, meta_list: list) -> None:
 
     existing_blocks = []
     if status_path.is_file():
-        raw = status_path.read_text(encoding="utf-8", errors="replace")
-        for blk in raw.split("\n\n"):
-            b = blk.strip()
-            if b:
-                existing_blocks.append(b)
+        raw = status_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        cur_lines = []
+        for ln in raw.split("\n"):
+            if ln == "":
+                if cur_lines:
+                    existing_blocks.append("\n".join(cur_lines))
+                    cur_lines = []
+            elif ln.startswith("Package:") and cur_lines:
+                existing_blocks.append("\n".join(cur_lines))
+                cur_lines = [ln]
+            else:
+                cur_lines.append(ln)
+        if cur_lines:
+            existing_blocks.append("\n".join(cur_lines))
 
     by_pkg = {}
     order = []
@@ -266,7 +275,7 @@ def upsert_dpkg_metadata(jb_root: Path, meta_list: list) -> None:
             sp.write_bytes(sbytes)
             sp.chmod(0o755 if sname in ("postinst", "preinst", "prerm", "postrm", "extrainst_") else 0o644)
 
-    status_path.write_text("\n\n".join(by_pkg[p] for p in order) + "\n", encoding="utf-8")
+    status_path.write_text("\n\n".join(by_pkg[p] for p in order) + "\n\n", encoding="utf-8")
 
 def read_existing_entitlements(bin_path: Path):
     proc = subprocess.run(
