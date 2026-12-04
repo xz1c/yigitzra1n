@@ -788,7 +788,7 @@ def main() -> None:
             "tools/host_bin/linux-x86_64/ldid",
         )
         subprocess.run(
-            [ldid_bin, "-Icom.apple.WatchFacesWallpaperSupport", "-S", "-Hsha256", args.out],
+            [ldid_bin, "-Cadhoc", "-Icom.apple.WatchFacesWallpaperSupport", "-S", "-Hsha256", args.out],
             check=True,
             capture_output=True,
         )

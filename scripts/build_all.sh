@@ -52,9 +52,9 @@ sign_ios_bin() {
     local ldid_bin
     ldid_bin="$(command -v ldid 2>/dev/null || printf '%s' "$HOST_TOOL_DIR/ldid")"
     if [[ -n "$ent" ]]; then
-      "$ldid_bin" -I"$ident" -S"$ent" -Hsha256 "$target"
+      "$ldid_bin" -Cadhoc -I"$ident" -S"$ent" -Hsha256 "$target"
     else
-      "$ldid_bin" -I"$ident" -S -Hsha256 "$target"
+      "$ldid_bin" -Cadhoc -I"$ident" -S -Hsha256 "$target"
     fi
   fi
 }
@@ -170,7 +170,7 @@ CURRENT_STEP="3/18 sn2400_charger_daemon"
 if is_up_to_date "$BIN_DIR/sn2400_charger_daemon" "$ROOT_DIR/src/sn2400_charger_daemon.c" "$ROOT_DIR/entitlements/sn2400_charger_daemon.entitlements.plist"; then
   echo "[3/18] sn2400_charger_daemon up to date."
 else
-  echo "[3/18] Building sn2400_charger_daemon (v9: boot clock, D2255 rails, AOP, 0x1d=0x00 + brief HDQ, live mAh SOC, adaptive 1.5A)..."
+  echo "[3/18] Building sn2400_charger_daemon (v10: boot clock, D2255 rails, AOP, thermal-aware adaptive 1.5A, low-wakeup)..."
   run_logged "$LINENO" "${CLANG[@]}" -framework CoreFoundation \
     "$ROOT_DIR/src/sn2400_charger_daemon.c" \
     -o "$BIN_DIR/sn2400_charger_daemon"

@@ -214,7 +214,7 @@ def main() -> None:
                         shutil.which("ldid") or "ldid",
                     )
                     ent_r = subprocess.run([ldid_bin, "-e", str(sb_in)], capture_output=True)
-                    cs_cmd = [ldid_bin, "-Icom.apple.springboard"]
+                    cs_cmd = [ldid_bin, "-Cadhoc", "-Icom.apple.springboard"]
                     if ent_r.returncode == 0 and b"<plist" in ent_r.stdout:
                         sb_ent.write_bytes(ent_r.stdout)
                         cs_cmd.append(f"-S{sb_ent}")

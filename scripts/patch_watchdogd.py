@@ -32,7 +32,7 @@ def _sign_adhoc(path: Path, bundle_id: str, ent_path: Path | None) -> None:
         cmd.append(str(path))
         subprocess.run(cmd, check=True, capture_output=True)
     else:
-        cmd = [_ldid_bin(), f"-I{bundle_id}", f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(path)]
+        cmd = [_ldid_bin(), "-Cadhoc", f"-I{bundle_id}", f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(path)]
         subprocess.run(cmd, check=True, capture_output=True)
 
 PATCH_OFFSET = 0x0A034

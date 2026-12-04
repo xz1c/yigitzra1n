@@ -44,7 +44,7 @@ def is_macho(path: Path) -> bool:
 def sign_binary(binary_path: Path, ent_path: Path = None) -> None:
     if platform.system() != "Darwin":
         ident = "org.coolstar.SileoStore" if binary_path.name == "Sileo" else binary_path.name
-        cmd = [_ldid_bin(), f"-I{ident}", f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(binary_path)]
+        cmd = [_ldid_bin(), "-Cadhoc", f"-I{ident}", f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(binary_path)]
         subprocess.run(cmd, check=True, capture_output=True)
         return
 

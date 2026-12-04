@@ -108,7 +108,7 @@ def sign_binary(binary_path: Path, ent_path: Path = None) -> bytes:
         info = proc.stdout + "\n" + proc.stderr
     else:
         ldid_bin = find_tool("ldid")
-        cmd = [ldid_bin, f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(binary_path)]
+        cmd = [ldid_bin, "-Cadhoc", f"-S{ent_path}" if ent_path is not None else "-S", "-Hsha256", str(binary_path)]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         proc = subprocess.run([ldid_bin, "-h", str(binary_path)], capture_output=True, text=True)
         info = proc.stdout + "\n" + proc.stderr

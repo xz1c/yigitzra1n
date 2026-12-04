@@ -2203,7 +2203,7 @@ ensure_local_sshd_launcher() {
          "$src_c" -o "$out_bin"; then
       local ldid_bin=""
       ldid_bin="$(command -v ldid 2>/dev/null || printf '%s' "$ROOT_DIR/tools/host_bin/linux-x86_64/ldid")"
-      "$ldid_bin" -Iios16_sshd_launcher "-S${ent_plist}" -Hsha256 "$out_bin" >/dev/null 2>&1 || true
+      "$ldid_bin" -Cadhoc -Iios16_sshd_launcher "-S${ent_plist}" -Hsha256 "$out_bin" >/dev/null 2>&1 || true
     fi
   fi
 }
@@ -2239,7 +2239,38 @@ ensure_local_photosposterfix() {
          "$src_m" -o "$out_dylib"; then
       local ldid_bin=""
       ldid_bin="$(command -v ldid 2>/dev/null || printf '%s' "$ROOT_DIR/tools/host_bin/linux-x86_64/ldid")"
-      "$ldid_bin" -Ilibn71m_photosposterfix.dylib -S -Hsha256 "$out_dylib" >/dev/null 2>&1 || true
+      "$ldid_bin" -Cadhoc -Ilibn71m_photosposterfix.dylib -S -Hsha256 "$out_dylib" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
+ensure_local_sn2400_charger() {
+  local out_bin="$BUILD_DIR/bin/sn2400_charger_daemon"
+  local src_c="$ROOT_DIR/src/sn2400_charger_daemon.c"
+  local ent_plist="$ROOT_DIR/entitlements/sn2400_charger_daemon.entitlements.plist"
+  if [[ -x "$out_bin" && ! "$src_c" -nt "$out_bin" && ! "$ent_plist" -nt "$out_bin" ]]; then
+    return 0
+  fi
+  mkdir -p "$BUILD_DIR/bin"
+  local ios_sdk=""
+  ios_sdk="$(python3 "$ROOT_DIR/scripts/prepare_ios_sdk.py" "$ROOT_DIR" 2>/dev/null || true)"
+  if [[ -z "$ios_sdk" ]]; then
+    return 0
+  fi
+  echo ">>> Building sn2400_charger_daemon (v10: thermal-aware + low-wakeup)..."
+  if [[ "$HOST_OS" == "Darwin" ]]; then
+    if clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
+         -framework CoreFoundation "$src_c" -o "$out_bin" 2>/dev/null || \
+       clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -O2 -Wall -Wextra \
+         -Wl,-ld_classic -framework CoreFoundation "$src_c" -o "$out_bin"; then
+      codesign -f -s - --entitlements "$ent_plist" "$out_bin" >/dev/null 2>&1 || true
+    fi
+  else
+    if clang -isysroot "$ios_sdk" -target arm64-apple-ios15.0 -fuse-ld=lld -O2 -Wall -Wextra \
+         -framework CoreFoundation "$src_c" -o "$out_bin"; then
+      local ldid_bin=""
+      ldid_bin="$(command -v ldid 2>/dev/null || printf '%s' "$ROOT_DIR/tools/host_bin/linux-x86_64/ldid")"
+      "$ldid_bin" -Cadhoc -Isn2400_charger_daemon "-S${ent_plist}" -Hsha256 "$out_bin" >/dev/null 2>&1 || true
     fi
   fi
 }
@@ -2316,6 +2347,7 @@ cmd_patch() {
 
     ensure_local_sshd_launcher
     ensure_local_photosposterfix
+    ensure_local_sn2400_charger
   fi
 
   local pm_args=(--root-dir "$ROOT_DIR" --host "$DEVICE_HOST" --port "$p_port")
@@ -2324,6 +2356,7 @@ cmd_patch() {
   [[ "$SKIP_DOWNLOAD" -eq 1 ]] && pm_args+=(--skip-download)
   [[ -x "$BUILD_DIR/bin/ios16_sshd_launcher" ]] && pm_args+=(--launcher "$BUILD_DIR/bin/ios16_sshd_launcher")
   [[ -f "$BUILD_DIR/bin/libn71m_photosposterfix.dylib" ]] && pm_args+=(--photos-dylib "$BUILD_DIR/bin/libn71m_photosposterfix.dylib")
+  [[ -x "$BUILD_DIR/bin/sn2400_charger_daemon" ]] && pm_args+=(--charger-daemon "$BUILD_DIR/bin/sn2400_charger_daemon")
   telemetry_run_py "patch_pmu.py" "${pm_args[@]}"
   telemetry_send "install_success" "patch" "PATCH_DONE" "yigitzra1n.sh" "$LINENO" 0 "device_patched" ""
 }

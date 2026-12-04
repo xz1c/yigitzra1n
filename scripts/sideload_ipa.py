@@ -85,7 +85,7 @@ def codesign_adhoc(path: Path, entitlements: Path | None = None) -> None:
             target = path / exec_name
             if not target.is_file():
                 return
-        cmd = [_ldid_bin()]
+        cmd = [_ldid_bin(), "-Cadhoc"]
         if bundle_id:
             cmd.append(f"-I{bundle_id}")
         cmd.append(f"-S{entitlements}" if entitlements is not None else "-S")

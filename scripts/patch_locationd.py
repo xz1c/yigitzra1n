@@ -34,7 +34,7 @@ def _sign_adhoc(path: Path, bundle_id: str, ent_path: Path) -> None:
         )
     else:
         subprocess.run(
-            [_ldid_bin(), f"-I{bundle_id}", f"-S{ent_path}", "-Hsha256", str(path)],
+            [_ldid_bin(), "-Cadhoc", f"-I{bundle_id}", f"-S{ent_path}", "-Hsha256", str(path)],
             check=True,
             capture_output=True,
         )
