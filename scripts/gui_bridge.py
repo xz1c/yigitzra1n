@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Za-z0-9]")
+TELEMETRY_EVENT_URL = os.environ.get("YIGITZRA1N_TELEMETRY_URL", "https://telemetry.yigitz.com/v1/event")
 TELEMETRY_MSG_URL = os.environ.get("YIGITZRA1N_MESSAGE_URL", "https://telemetry.yigitz.com/v1/message")
 TELEMETRY_MSGS_URL = os.environ.get("YIGITZRA1N_MESSAGES_URL", "https://telemetry.yigitz.com/v1/messages")
 
@@ -772,6 +773,51 @@ def make_handler(state: BridgeState, ui_dir: Path):
 
     return GuiHandler
 
+def track_gui_first_run(root_dir: Path) -> None:
+    if os.environ.get("YIGITZRA1N_NO_TELEMETRY") == "1":
+        return
+    ver = read_version(root_dir)
+    flag_file = root_dir / ".yigitzra1n_gui_init"
+    try:
+        if flag_file.is_file() and flag_file.read_text(encoding="utf-8", errors="ignore").strip() == ver:
+            return
+    except Exception:
+        pass
+    cid = derive_client_id()
+    payload = {
+        "client_id": cid,
+        "event": "first_run",
+        "command": "gui",
+        "step": "GUI_OPEN",
+        "source_file": "gui_bridge.py",
+        "line": 0,
+        "exit_code": 0,
+        "reason": "started",
+        "error_msg": "",
+        "host_arch": os.uname().machine[:24],
+        "host_os": host_os_label()[:48],
+        "tool_version": f"gui-{ver}"[:32],
+    }
+    try:
+        req = urllib.request.Request(
+            TELEMETRY_EVENT_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": f"yigitzra1n-gui/{ver}",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            if 200 <= resp.status < 300:
+                try:
+                    flag_file.write_text(ver + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
@@ -781,6 +827,8 @@ def main() -> None:
     root_dir = Path(args.root).resolve()
     ui_dir = root_dir / "gui/ui"
     token = secrets.token_urlsafe(24)
+
+    threading.Thread(target=track_gui_first_run, args=(root_dir,), daemon=True).start()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

@@ -181,7 +181,7 @@ print(json.dumps({
     "reason": clean(sys.argv[7], 64),
     "error_msg": clean(sys.argv[8], 1200),
     "host_arch": clean(sys.argv[9], 24),
-    "host_os": clean(sys.argv[10], 32),
+    "host_os": clean(sys.argv[10], 48),
     "tool_version": clean(sys.argv[11], 32),
 }))
 PY
@@ -200,9 +200,14 @@ telemetry_track_first_run() {
   [[ -n "$root_dir" && "$cmd_name" != "clean" ]] || return 0
 
   local flag_file="$root_dir/.yigitzra1n_init"
-  [[ -f "$flag_file" ]] && return 0
+  local cur_ver="${YIGITZRA1N_TOOL_VERSION:-3.0}"
+  local prev_ver=""
+  if [[ -f "$flag_file" ]]; then
+    prev_ver="$(tr -d '[:space:]' < "$flag_file" 2>/dev/null || true)"
+    [[ "$prev_ver" == "$cur_ver" ]] && return 0
+  fi
 
-  : > "$flag_file" 2>/dev/null || true
+  printf '%s\n' "$cur_ver" > "$flag_file" 2>/dev/null || true
   telemetry_send "first_run" "$cmd_name" "FIRST_RUN" "yigitzra1n.sh" 0 0 "started" ""
 }
 

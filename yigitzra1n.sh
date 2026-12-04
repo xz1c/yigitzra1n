@@ -473,6 +473,7 @@ run_self_update() {
 
 if [[ "$CMD" == "_post-update" ]]; then
   ensure_global_launcher_and_path
+  telemetry_track_first_run "$ROOT_DIR" "update"
   exit 0
 fi
 

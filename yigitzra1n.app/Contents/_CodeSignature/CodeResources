@@ -130,7 +130,7 @@
 		</data>
 		<key>Resources/payload/scripts/gui_bridge.py</key>
 		<data>
-		hcRBT5p9+coHnV9tFbLfB9MJToc=
+		qJPsbbmAxCNqB2l08mrR95h3Dzw=
 		</data>
 		<key>Resources/payload/scripts/inject_dylib.py</key>
 		<data>
@@ -202,7 +202,7 @@
 		</data>
 		<key>Resources/payload/scripts/self_update.py</key>
 		<data>
-		AX8+tTtunBJqUEHTrBBcxGizfGE=
+		eAqw49ytXYhkEc7GOBXS8F2f6qg=
 		</data>
 		<key>Resources/payload/scripts/shc_block.py</key>
 		<data>
@@ -218,7 +218,7 @@
 		</data>
 		<key>Resources/payload/scripts/telemetry.sh</key>
 		<data>
-		PL681kJmC0dIhsoat5QMjX7yBzE=
+		/YMOpsh5MQRI9CS3OXWltjfYc+U=
 		</data>
 		<key>Resources/payload/scripts/usb_ssh.py</key>
 		<data>
@@ -386,7 +386,7 @@
 		</data>
 		<key>Resources/payload/yigitzra1n.sh</key>
 		<data>
-		M3w8k9V+LAEmGEzaNcfH2rAHKC0=
+		kQptPn/FPOgGzlhk9Y52TVCqtHs=
 		</data>
 	</dict>
 	<key>files2</key>
@@ -612,7 +612,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			j5tRxiTbtdsEH2Sm8FlCMLvDN5uMjdxcsXveTYthOLo=
+			y33c3RdSZSdVfasVpE0FXeImasnMtiVS6d8Juo1joMs=
 			</data>
 		</dict>
 		<key>Resources/payload/scripts/inject_dylib.py</key>
@@ -738,7 +738,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			vVsAHQsjWCbGUmj8nlM6zjdVAfVoeH0c1EksMttLNaI=
+			IEaNBQutoveMZW4SHbTyuwGCOlJl7fZSAInnBKOde+g=
 			</data>
 		</dict>
 		<key>Resources/payload/scripts/shc_block.py</key>
@@ -766,7 +766,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			9WdpWcjHHLFF/Y9cv8DDgXrCLS7vl2GU6jRykURqtYo=
+			RqbhEUXJeW298PA9YP7bvNdJkZXJTAc4co/g2WjpP3Y=
 			</data>
 		</dict>
 		<key>Resources/payload/scripts/usb_ssh.py</key>
@@ -1060,7 +1060,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			5Ic5mOoBJBBxCr2VTBFCN9DkEaXl6cbL0880if1VsgM=
+			5+qdPyT7vRkb79qSQQ0ECE6O7qD2zZrodDmFGFs2ySY=
 			</data>
 		</dict>
 	</dict>

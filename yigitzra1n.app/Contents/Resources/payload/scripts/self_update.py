@@ -30,6 +30,7 @@ PRESERVE_TOP = {
     "work",
     ".DS_Store",
     ".yigitzra1n_init",
+    ".yigitzra1n_gui_init",
     ".yigitzra1n_commit",
     ".yigitzra1n_installed",
     ".yigitzra1n_source_dir",
