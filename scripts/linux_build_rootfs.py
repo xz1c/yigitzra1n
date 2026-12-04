@@ -81,7 +81,14 @@ class ApfsImage:
 
     def run(self, *args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
         cmd = [self.tool, str(self.path), "-q", *args]
-        return subprocess.run(cmd, check=check, capture_output=capture, text=True)
+        try:
+            return subprocess.run(cmd, check=check, capture_output=capture, text=True)
+        except subprocess.CalledProcessError as e:
+            if e.stdout:
+                sys.stderr.write(e.stdout[-2000:] + "\n")
+            if e.stderr:
+                sys.stderr.write(e.stderr[-2000:] + "\n")
+            raise
 
     def load_inventory(self, json_out: Path) -> dict[str, dict]:
         if self._nodes_by_path is not None:

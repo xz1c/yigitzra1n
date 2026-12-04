@@ -65,12 +65,55 @@ for req in \
 done
 
 mkdir -p "$BUILD_DIR/.tmp"
-TMP_AVAIL_GB="$(df -k /tmp | awk 'NR==2 {print int($4/1024/1024)}')"
-REPO_AVAIL_GB="$(df -k "$BUILD_DIR/.tmp" | awk 'NR==2 {print int($4/1024/1024)}')"
+fs_supports_apple_paths() {
+  local dir="$1"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  local probe_dir=""
+  probe_dir="$(mktemp -d "$dir/.yg_fs_probe.XXXXXX" 2>/dev/null || true)"
+  [[ -n "$probe_dir" ]] || return 1
+  local ok=1
+  if printf 'ok' > "$probe_dir/a*:?.txt" 2>/dev/null && \
+     chmod 0755 "$probe_dir/a*:?.txt" 2>/dev/null && \
+     ln -s "a*:?.txt" "$probe_dir/sym_link" 2>/dev/null; then
+    ok=0
+  fi
+  rm -rf "$probe_dir" 2>/dev/null || true
+  return "$ok"
+}
+
+dir_avail_gb() {
+  df -Pk "$1" 2>/dev/null | awk 'NR==2 {print int($4/1024/1024)}'
+}
+
+WORK_LOOP_IMG=""
+WORK_LOOP_MOUNTED=0
+
+TMP_AVAIL_GB="$(dir_avail_gb /tmp || echo 0)"
+REPO_AVAIL_GB="$(dir_avail_gb "$BUILD_DIR/.tmp" || echo 0)"
 if [[ -n "${YIGITZRA1N_STAGE_ROOT:-}" ]]; then
   STAGE_ROOT="$YIGITZRA1N_STAGE_ROOT"
   mkdir -p "$STAGE_ROOT"
   echo "[*] Using custom staging at $STAGE_ROOT"
+elif [[ "$HOST_OS" != "Darwin" ]]; then
+  VARTMP_AVAIL_GB="$(dir_avail_gb /var/tmp || echo 0)"
+  HOME_AVAIL_GB="$(dir_avail_gb "$HOME" || echo 0)"
+  if (( TMP_AVAIL_GB >= 20 )) && fs_supports_apple_paths "/tmp"; then
+    STAGE_ROOT="/tmp"
+    echo "[*] Using fast /tmp staging (${TMP_AVAIL_GB} GB free on internal SSD)"
+  elif (( VARTMP_AVAIL_GB >= 20 )) && fs_supports_apple_paths "/var/tmp"; then
+    STAGE_ROOT="/var/tmp"
+    echo "[*] Using /var/tmp staging (${VARTMP_AVAIL_GB} GB free)"
+  elif (( HOME_AVAIL_GB >= 20 )) && fs_supports_apple_paths "$HOME/.cache"; then
+    STAGE_ROOT="$HOME/.cache/yigitzra1n_stage"
+    mkdir -p "$STAGE_ROOT"
+    echo "[*] Using home staging at $STAGE_ROOT (${HOME_AVAIL_GB} GB free)"
+  elif fs_supports_apple_paths "$BUILD_DIR/.tmp"; then
+    STAGE_ROOT="$BUILD_DIR/.tmp"
+    echo "[*] Using repo-volume staging at $STAGE_ROOT (${REPO_AVAIL_GB} GB free)"
+  else
+    STAGE_ROOT="$BUILD_DIR/.tmp"
+    echo "[*] Repo volume ($STAGE_ROOT) is non-POSIX (e.g. Windows NTFS) — preparing Linux ext4 loop workspace..."
+  fi
 elif (( TMP_AVAIL_GB >= 20 )); then
   STAGE_ROOT="/tmp"
   echo "[*] Using fast /tmp staging (${TMP_AVAIL_GB} GB free on internal SSD)"
@@ -82,7 +125,7 @@ else
   echo "[*] Using repo-volume staging at $STAGE_ROOT (/tmp has only ${TMP_AVAIL_GB} GB free)"
 fi
 export TMPDIR="$STAGE_ROOT"
-STAGE_AVAIL_KB="$(df -k "$STAGE_ROOT" | awk 'NR==2 {print $4}')"
+STAGE_AVAIL_KB="$(df -Pk "$STAGE_ROOT" | awk 'NR==2 {print $4}')"
 STAGE_AVAIL_GB=$(( STAGE_AVAIL_KB / 1024 / 1024 ))
 if (( STAGE_AVAIL_GB < 14 )); then
   echo "[ERROR] Not enough free disk space at $STAGE_ROOT (${STAGE_AVAIL_GB} GB free, need >= 14 GB for RootFS build)." >&2
@@ -91,10 +134,36 @@ if (( STAGE_AVAIL_GB < 14 )); then
   exit 1
 fi
 TMP_WORK="$(mktemp -d "$STAGE_ROOT/yigitzra1n_rootfs.XXXXXX")"
+if [[ "$HOST_OS" != "Darwin" ]] && ! fs_supports_apple_paths "$TMP_WORK"; then
+  if (( REPO_AVAIL_GB < 18 )); then
+    echo "[ERROR] Non-POSIX filesystem (e.g., Windows NTFS) at $BUILD_DIR has only ${REPO_AVAIL_GB} GB free (need >= 18 GB for ext4 loop workspace). Free space or move yigitzra1n to a Linux ext4 directory." >&2
+    rm -rf "$TMP_WORK"
+    exit 1
+  fi
+  if ! command -v mkfs.ext4 >/dev/null 2>&1; then
+    echo "[ERROR] Cannot build Apple RootFS on a Windows NTFS/FAT filesystem without mkfs.ext4. Move yigitzra1n to a native Linux ext4 folder or install e2fsprogs." >&2
+    rm -rf "$TMP_WORK"
+    exit 1
+  fi
+  WORK_LOOP_IMG="$BUILD_DIR/.tmp/work_ext4_$$.img"
+  rm -f "$WORK_LOOP_IMG"
+  FS_TYPE="$(df -PT "$BUILD_DIR/.tmp" 2>/dev/null | awk 'NR==2 {print $2}' || true)"
+  echo "[*] Creating temporary 18 GB sparse ext4 workspace on ${FS_TYPE:-non-POSIX}..."
+  truncate -s 18G "$WORK_LOOP_IMG"
+  mkfs.ext4 -q -F "$WORK_LOOP_IMG"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    mount -o loop "$WORK_LOOP_IMG" "$TMP_WORK"
+  else
+    sudo mount -o loop "$WORK_LOOP_IMG" "$TMP_WORK"
+    sudo chown "$(id -u):$(id -g)" "$TMP_WORK"
+  fi
+  WORK_LOOP_MOUNTED=1
+  export TMPDIR="$TMP_WORK"
+fi
 if [[ "$HOST_OS" == "Darwin" ]]; then
   TMP_MNT="$(mktemp -d /private/tmp/yigitzra1n_mnt.XXXXXX)"
 else
-  TMP_MNT="$(mktemp -d "$STAGE_ROOT/yigitzra1n_mnt.XXXXXX")"
+  TMP_MNT="$(mktemp -d "$TMP_WORK/mnt.XXXXXX")"
 fi
 MNT_R16="$TMP_MNT/mnt_r16"
 MNT_SYS="$TMP_MNT/mnt_sys"
@@ -143,7 +212,21 @@ cleanup() {
   for m in "$MNT_R16" "$MNT_SYS" "$MNT_APP" "$MNT_R15" "$MNT_IP8" "$MNT_IP8_SYS" "$MNT_IP8_APP"; do
     detach_if_mounted "$m"
   done
-  rm -rf "$TMP_MNT" "$TMP_WORK"
+  rm -rf "$TMP_MNT"
+  if [[ "${WORK_LOOP_MOUNTED:-0}" -eq 1 ]]; then
+    sync || true
+    if [[ "$(id -u)" -eq 0 ]]; then
+      umount "$TMP_WORK" >/dev/null 2>&1 || umount -l "$TMP_WORK" >/dev/null 2>&1 || true
+    else
+      sudo umount "$TMP_WORK" >/dev/null 2>&1 || sudo umount -l "$TMP_WORK" >/dev/null 2>&1 || true
+    fi
+    rmdir "$TMP_WORK" >/dev/null 2>&1 || true
+  else
+    rm -rf "$TMP_WORK"
+  fi
+  if [[ -n "${WORK_LOOP_IMG:-}" ]]; then
+    rm -f "$WORK_LOOP_IMG" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
@@ -264,7 +347,7 @@ if [[ -f "$BUILD_DIR/DeviceTree.n71ap.im4p" ]]; then
   cp -f "$BUILD_DIR/DeviceTree.n71ap.im4p" "$HYBRID_DIR/Firmware/all_flash/DeviceTree.n71ap.im4p"
 fi
 cp -f "$BUILD_DIR/098-68700-067.dmg" "$HYBRID_DIR/098-68700-067.dmg"
-ln -sf "098-68700-067.dmg" "$HYBRID_DIR/098-68739-067.dmg"
+ln -sf "098-68700-067.dmg" "$HYBRID_DIR/098-68739-067.dmg" 2>/dev/null || cp -f "$BUILD_DIR/098-68700-067.dmg" "$HYBRID_DIR/098-68739-067.dmg"
 cp -f "$BUILD_DIR/098-68700-067.dmg.trustcache" "$HYBRID_DIR/Firmware/098-68700-067.dmg.trustcache"
 cp -f "$BUILD_DIR/098-68700-067.dmg.trustcache" "$HYBRID_DIR/Firmware/098-68739-067.dmg.trustcache"
 
@@ -299,7 +382,7 @@ if [[ -f "$BUILD_DIR/ssh_ramdisk.im4p" && -f "$BUILD_DIR/ssh_ramdisk.trustcache"
   cp -f "$HYBRID_DIR/kernelcache.release.n71" "$SSH_RD_IPSW_DIR/kernelcache.release.n71"
   cp -f "$HYBRID_DIR/kernelcache.release.ipad6f" "$SSH_RD_IPSW_DIR/kernelcache.release.ipad6f"
   cp -f "$BUILD_DIR/ssh_ramdisk.im4p" "$SSH_RD_IPSW_DIR/098-68700-067.dmg"
-  ln -sf "098-68700-067.dmg" "$SSH_RD_IPSW_DIR/098-68739-067.dmg"
+  ln -sf "098-68700-067.dmg" "$SSH_RD_IPSW_DIR/098-68739-067.dmg" 2>/dev/null || cp -f "$BUILD_DIR/ssh_ramdisk.im4p" "$SSH_RD_IPSW_DIR/098-68739-067.dmg"
   cp -f "$BUILD_DIR/ssh_ramdisk.trustcache" "$SSH_RD_IPSW_DIR/Firmware/098-68700-067.dmg.trustcache"
   cp -f "$BUILD_DIR/ssh_ramdisk.trustcache" "$SSH_RD_IPSW_DIR/Firmware/098-68739-067.dmg.trustcache"
   touch "$SSH_RD_IPSW_DIR/098-68805-067.dmg"

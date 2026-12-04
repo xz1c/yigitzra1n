@@ -17,9 +17,9 @@ if [[ "$HOST_OS" == "Linux" ]]; then
       fi
     fi
   done
-  for _p in "/usr/local/bin" "/usr/sbin" "/sbin"; do
+  for _p in "/usr/local/bin" "/usr/sbin" "/sbin" /usr/lib/llvm-*/bin; do
     if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then
-      export PATH="$_p:$PATH"
+      export PATH="$PATH:$_p"
     fi
   done
 else

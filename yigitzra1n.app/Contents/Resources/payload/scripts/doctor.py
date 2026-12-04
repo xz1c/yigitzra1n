@@ -87,8 +87,9 @@ def main() -> int:
     linux_tool_dir = root / f"tools/host_bin/linux-{host_arch}"
     if not linux_tool_dir.is_dir():
         linux_tool_dir = root / "tools/host_bin/linux-x86_64"
+    llvm_bins = sorted([str(p) for p in Path("/usr/lib").glob("llvm-*/bin") if p.is_dir()], reverse=True) if host_os == "Linux" else []
     extra_tool_dirs = (
-        (str(linux_tool_dir), "/usr/local/bin", "/usr/bin")
+        (str(linux_tool_dir), "/usr/local/bin", "/usr/bin", *llvm_bins)
         if host_os == "Linux"
         else ("/opt/homebrew/bin", "/usr/local/bin")
     )
