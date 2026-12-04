@@ -347,7 +347,7 @@ class BridgeState:
         env = os.environ.copy()
         env["PATH"] = f"{self.shim_dir}:{env.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"
         env["SUDO_ASKPASS"] = str(self.askpass_path)
-        env["YIGITZRA1N_NO_UPDATE"] = "1"
+        env["YIGITZRA1N_FROM_GUI"] = "1"
         env["YIGITZRA1N_MSG_CHECKED"] = "1"
         env["TERM"] = "xterm-256color"
 

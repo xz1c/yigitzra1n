@@ -175,6 +175,16 @@ ensure_desktop_gui_installed() {
         break
       fi
     done
+
+    xattr -dr com.apple.quarantine "$src_app" "$dst_app" 2>/dev/null || true
+    local cur_cmd="${CMD:-}"
+    if [[ ( "$cur_cmd" == "update" || "$cur_cmd" == "_post-update" ) && "${YIGITZRA1N_FROM_GUI:-0}" != "1" && "${YIGITZRA1N_NO_GUI_OPEN:-0}" != "1" && "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
+      local open_target="${linked_path:-$dst_app}"
+      if [[ -d "$open_target" ]]; then
+        echo "[+] Opening $open_target..."
+        open "$open_target" >/dev/null 2>&1 || true
+      fi
+    fi
     return 0
   fi
 
@@ -258,6 +268,11 @@ EOF
     if [[ "$had_desktop" -eq 0 && "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
       echo "[+] Desktop app installed: $desktop_file"
     fi
+    local cur_cmd="${CMD:-}"
+    if [[ ( "$cur_cmd" == "update" || "$cur_cmd" == "_post-update" ) && "${YIGITZRA1N_FROM_GUI:-0}" != "1" && "${YIGITZRA1N_NO_GUI_OPEN:-0}" != "1" && "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" && -n "${DISPLAY:-${WAYLAND_DISPLAY:-}}" && -x "$dst_bin" ]]; then
+      echo "[+] Opening $dst_bin..."
+      nohup "$dst_bin" >/dev/null 2>&1 </dev/null &
+    fi
   fi
 }
 
@@ -268,7 +283,7 @@ elif [[ -z "${SSL_CERT_FILE:-}" && -f /etc/ssl/certs/ca-certificates.crt ]]; the
 fi
 
 if [[ "$(uname -s)" == "Darwin" ]] && command -v xattr >/dev/null 2>&1; then
-  xattr -dr com.apple.quarantine "$ROOT_DIR/tools" "$ROOT_DIR/scripts" 2>/dev/null || true
+  xattr -dr com.apple.quarantine "$ROOT_DIR/tools" "$ROOT_DIR/scripts" "$ROOT_DIR/yigitzra1n.app" 2>/dev/null || true
 fi
 [[ -d "$ROOT_DIR/tools/host_bin" ]] && chmod +x "$ROOT_DIR/tools/host_bin/"* 2>/dev/null || true
 [[ -d "$ROOT_DIR/tools/host_bin/linux-x86_64" ]] && chmod +x "$ROOT_DIR/tools/host_bin/linux-x86_64/"* 2>/dev/null || true

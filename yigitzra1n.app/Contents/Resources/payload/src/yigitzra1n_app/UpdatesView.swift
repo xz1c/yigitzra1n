@@ -24,7 +24,21 @@ struct UpdatesView: View {
                 }
 
                 Section {
-                    if let pair = latestAppAsset {
+                    if let pending = state.pendingRestartVersion {
+                        Button {
+                            state.restartAppNow()
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Label("Restart to Apply (\(pending))", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                                    .font(.headline)
+                                Spacer()
+                            }
+                            .padding(.vertical, 6)
+                        }
+                        .foregroundColor(.black)
+                        .listRowBackground(YGTheme.primary)
+                    } else if let pair = latestAppAsset, state.isUpdateAvailable(release: pair.release, asset: pair.asset) {
                         Button {
                             state.performSelfUpdate(release: pair.release, asset: pair.asset, auto: false)
                         } label: {
@@ -44,6 +58,15 @@ struct UpdatesView: View {
                         .disabled(state.isUpdatingApp)
                         .foregroundColor(.black)
                         .listRowBackground(YGTheme.primary)
+                    } else if !state.releases.isEmpty && !state.isLoadingReleases {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(YGTheme.accent)
+                            Text("Up to date (v\(YIGITZRA1N_APP_VERSION))")
+                                .font(.subheadline)
+                                .foregroundColor(YGTheme.primary)
+                        }
+                        .listRowBackground(YGTheme.card)
                     }
 
                     Button {
@@ -63,7 +86,7 @@ struct UpdatesView: View {
                 } header: {
                     Text("Auto-Update")
                 } footer: {
-                    Text("yigitzra1n automatically checks for and installs new app updates whenever the app is opened.")
+                    Text("yigitzra1n checks for new app updates on launch and asks before restarting after an update is installed.")
                 }
 
                 if let err = state.releasesError {

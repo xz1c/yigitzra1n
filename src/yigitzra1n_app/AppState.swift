@@ -17,6 +17,8 @@ final class AppState: ObservableObject {
     @Published var releasesError: String?
     @Published var isUpdatingApp: Bool = false
     @Published var updateStatusText: String?
+    @Published var pendingRestartVersion: String?
+    @Published var showRestartAlert: Bool = false
 
     private static let senderNameKey = "yg_chat_sender_name"
 
@@ -64,25 +66,45 @@ final class AppState: ObservableObject {
         return f2.date(from: s)
     }
 
-    private func shouldAutoInstall(release: GitHubRelease, asset: GitHubAsset, stamp: String) -> Bool {
+    func isUpdateAvailable(release: GitHubRelease, asset: GitHubAsset) -> Bool {
+        if pendingRestartVersion != nil {
+            return false
+        }
+        let stamp = assetStamp(release: release, asset: asset)
         let applied = UserDefaults.standard.string(forKey: Self.appliedAssetKey) ?? ""
         if applied == stamp {
             return false
-        }
-        if !applied.isEmpty {
-            return true
         }
         let verCmp = compareVersions(release.tagName, YIGITZRA1N_APP_VERSION)
         if verCmp > 0 {
             return true
         }
-        if verCmp == 0, let remoteDate = parseISO8601(asset.updatedAt), YIGITZRA1N_BUILD_EPOCH > 0 {
-            if remoteDate.timeIntervalSince1970 > YIGITZRA1N_BUILD_EPOCH + 120 {
-                return true
-            }
+        if verCmp < 0 {
+            return false
         }
-        UserDefaults.standard.set(stamp, forKey: Self.appliedAssetKey)
+        if let remoteDate = parseISO8601(asset.updatedAt), YIGITZRA1N_BUILD_EPOCH > 0 {
+            return remoteDate.timeIntervalSince1970 > YIGITZRA1N_BUILD_EPOCH + 120
+        }
         return false
+    }
+
+    private func shouldAutoInstall(release: GitHubRelease, asset: GitHubAsset, stamp: String) -> Bool {
+        if isUpdateAvailable(release: release, asset: asset) {
+            return true
+        }
+        if compareVersions(release.tagName, YIGITZRA1N_APP_VERSION) <= 0 {
+            UserDefaults.standard.set(stamp, forKey: Self.appliedAssetKey)
+        }
+        return false
+    }
+
+    func restartAppNow() {
+        showRestartAlert = false
+        DispatchQueue.global(qos: .userInitiated).async {
+            HelperBridge.shared.relaunchApp()
+            usleep(150000)
+            exit(0)
+        }
     }
 
     func checkForAutoUpdate(force: Bool = false) {
@@ -246,13 +268,11 @@ final class AppState: ObservableObject {
                         if res.ok {
                             UserDefaults.standard.set(stamp, forKey: Self.appliedAssetKey)
                             UserDefaults.standard.synchronize()
-                            self.updateStatusText = "Update installed. Restarting..."
-                            self.infoBanner = "Update installed. Restarting..."
-                            DispatchQueue.global(qos: .userInitiated).async {
-                                HelperBridge.shared.relaunchApp()
-                                usleep(150000)
-                                exit(0)
-                            }
+                            self.isUpdatingApp = false
+                            self.pendingRestartVersion = release.tagName
+                            self.updateStatusText = "Update \(release.tagName) installed."
+                            self.infoBanner = "Update \(release.tagName) installed. Restart the app to apply it."
+                            self.showRestartAlert = true
                         } else {
                             self.isUpdatingApp = false
                             self.updateStatusText = nil

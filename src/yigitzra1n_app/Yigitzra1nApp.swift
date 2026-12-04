@@ -60,6 +60,14 @@ struct Yigitzra1nApp: App {
                     state.checkForAutoUpdate(force: false)
                 }
             }
+            .alert("Update Installed", isPresented: $state.showRestartAlert) {
+                Button("Restart Now") {
+                    state.restartAppNow()
+                }
+                Button("Later", role: .cancel) {}
+            } message: {
+                Text("yigitzra1n \(state.pendingRestartVersion ?? "") has been installed. Restart the app now to apply the update?")
+            }
         }
     }
 }
