@@ -1394,9 +1394,9 @@ def extract_dylib(
         visited = set()
         queue = [adrp_foff + 4]
         steps = 0
-        while queue and steps < 256:
+        while queue and steps < 4096:
             c_foff = queue.pop(0)
-            while t_start <= c_foff < t_end and c_foff not in visited and steps < 256:
+            while t_start <= c_foff < t_end and c_foff not in visited and steps < 4096:
                 visited.add(c_foff)
                 steps += 1
                 c_ins = struct.unpack_from("<I", orig_text_buf, c_foff)[0]

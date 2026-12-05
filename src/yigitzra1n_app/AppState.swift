@@ -516,7 +516,13 @@ final class AppState: ObservableObject {
                 }
             case .success(let localUrl):
                 DispatchQueue.main.async {
-                    self.otaStatusText = patchId == "all" ? "Applying OTA patches..." : "Applying \(patchId)..."
+                    if patchId == "force-all" {
+                        self.otaStatusText = "Force re-applying all OTA patches..."
+                    } else if patchId == "all" {
+                        self.otaStatusText = "Applying OTA patches..."
+                    } else {
+                        self.otaStatusText = "Applying \(patchId)..."
+                    }
                 }
                 DispatchQueue.global(qos: .userInitiated).async {
                     let res = HelperBridge.shared.applyOtaPatch(zipPath: localUrl.path, expectedSha: expectedSha, patchId: patchId)

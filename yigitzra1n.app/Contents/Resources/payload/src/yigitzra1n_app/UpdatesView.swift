@@ -179,19 +179,35 @@ struct UpdatesView: View {
                                         .foregroundColor(outdated ? YGTheme.primary : YGTheme.secondary)
                                 }
                                 Spacer(minLength: 8)
-                                if outdated && state.otaZipAsset != nil {
-                                    Button("Install") {
-                                        state.applyOtaPatch(patchId: p.id)
+                                if state.otaZipAsset != nil {
+                                    if outdated {
+                                        Button("Install") {
+                                            state.applyOtaPatch(patchId: p.id)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.black)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(YGTheme.primary)
+                                        .cornerRadius(8)
+                                        .buttonStyle(.plain)
+                                        .disabled(state.isApplyingOta)
+                                    } else {
+                                        Button("Re-apply") {
+                                            state.applyOtaPatch(patchId: p.id)
+                                        }
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundColor(YGTheme.primary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7)
+                                                .stroke(YGTheme.border, lineWidth: 1)
+                                        )
+                                        .buttonStyle(.plain)
+                                        .disabled(state.isApplyingOta)
                                     }
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.black)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(YGTheme.primary)
-                                    .cornerRadius(8)
-                                    .buttonStyle(.plain)
-                                    .disabled(state.isApplyingOta)
-                                } else {
+                                } else if !outdated {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundColor(YGTheme.accent)
                                 }
@@ -199,6 +215,39 @@ struct UpdatesView: View {
                             .padding(.vertical, 3)
                             .listRowBackground(YGTheme.card)
                         }
+
+                        if state.otaZipAsset != nil {
+                            Button {
+                                state.applyOtaPatch(patchId: "force-all")
+                            } label: {
+                                HStack {
+                                    Label("Force Re-Patch All OTA Patches", systemImage: "arrow.clockwise.circle")
+                                        .foregroundColor(YGTheme.primary)
+                                    Spacer()
+                                    if state.isApplyingOta {
+                                        ProgressView()
+                                    }
+                                }
+                            }
+                            .disabled(state.isApplyingOta)
+                            .listRowBackground(YGTheme.card)
+                        }
+
+                        Button {
+                            state.refreshStatus()
+                            state.loadReleases()
+                        } label: {
+                            HStack {
+                                Label("Check for Patches", systemImage: "arrow.clockwise")
+                                    .foregroundColor(YGTheme.primary)
+                                Spacer()
+                                if state.isLoadingOta || state.isLoadingReleases {
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(state.isLoadingOta || state.isLoadingReleases)
+                        .listRowBackground(YGTheme.card)
 
                         if let desktopList = manifest.desktopOnly, !desktopList.isEmpty {
                             ForEach(desktopList) { dp in

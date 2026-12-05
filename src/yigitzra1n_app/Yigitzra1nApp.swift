@@ -24,27 +24,96 @@ struct Yigitzra1nApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                FeaturesView()
-                    .tabItem {
-                        Label("Features", systemImage: "slider.horizontal.3")
+            VStack(spacing: 0) {
+                if state.otaNeedsRespring {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.title3)
+                            .foregroundColor(YGTheme.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Patches applied")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(YGTheme.primary)
+                            Text("Respring to finish applying system changes.")
+                                .font(.caption2)
+                                .foregroundColor(YGTheme.secondary)
+                        }
+                        Spacer(minLength: 6)
+                        Button("Respring") {
+                            state.otaNeedsRespring = false
+                            state.triggerRespring(withBackboard: false)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(YGTheme.primary)
+                        .cornerRadius(8)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(YGTheme.card)
+                    .overlay(Rectangle().frame(height: 1).foregroundColor(YGTheme.border), alignment: .bottom)
+                } else if !state.pendingOtaPatches.isEmpty, state.otaZipAsset != nil {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.title3)
+                            .foregroundColor(YGTheme.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("New patches available (\(state.pendingOtaPatches.count))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(YGTheme.primary)
+                            Text(state.isApplyingOta ? (state.otaStatusText ?? "Applying patches...") : "Would you like to apply the latest patches now?")
+                                .font(.caption2)
+                                .foregroundColor(YGTheme.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 6)
+                        if state.isApplyingOta {
+                            ProgressView()
+                                .tint(YGTheme.primary)
+                        } else {
+                            Button("Apply") {
+                                state.applyOtaPatch(patchId: "all")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(YGTheme.primary)
+                            .cornerRadius(8)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(YGTheme.card)
+                    .overlay(Rectangle().frame(height: 1).foregroundColor(YGTheme.border), alignment: .bottom)
+                }
 
-                WallpapersView()
-                    .tabItem {
-                        Label("Wallpapers", systemImage: "photo.stack")
-                    }
+                TabView {
+                    FeaturesView()
+                        .tabItem {
+                            Label("Features", systemImage: "slider.horizontal.3")
+                        }
 
-                UpdatesView()
-                    .tabItem {
-                        Label("Updates", systemImage: "arrow.down.circle")
-                    }
+                    WallpapersView()
+                        .tabItem {
+                            Label("Wallpapers", systemImage: "photo.stack")
+                        }
 
-                MessagesView()
-                    .tabItem {
-                        Label("Messages", systemImage: "bubble.left.and.bubble.right")
-                    }
+                    UpdatesView()
+                        .tabItem {
+                            Label("Updates", systemImage: "arrow.down.circle")
+                        }
+                        .badge(state.pendingOtaPatches.count)
+
+                    MessagesView()
+                        .tabItem {
+                            Label("Messages", systemImage: "bubble.left.and.bubble.right")
+                        }
+                }
             }
+            .background(YGTheme.bg)
             .tint(YGTheme.primary)
             .preferredColorScheme(.dark)
             .environmentObject(state)

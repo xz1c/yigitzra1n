@@ -38,7 +38,7 @@ PATCH_VERSIONS: dict[str, str] = {
     "photos_poster_fix": "1.0",
     "adhoc_sign_fix": "1.0",
     "sn2400_charger": "10.0",
-    "health_support": "1.0",
+    "health_support": "1.1",
 }
 
 ADHOC_SIGN_TARGETS: tuple[tuple[str, str], ...] = (

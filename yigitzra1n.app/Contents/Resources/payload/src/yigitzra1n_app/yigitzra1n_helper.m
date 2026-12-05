@@ -1923,7 +1923,8 @@ static int cmd_apply_ota_patch(NSString *zipPath, NSString *expectedSha, NSStrin
     NSDictionary *installed = read_installed_patches();
     NSArray<NSDictionary *> *patches = mObj[@"patches"];
     NSString *toolVer = [mObj[@"yigitzra1n_version"] isKindOfClass:[NSString class]] ? mObj[@"yigitzra1n_version"] : @"3.0";
-    BOOL applyAll = (!filterId.length || [filterId isEqualToString:@"all"]);
+    BOOL forceAll = [filterId isEqualToString:@"force-all"];
+    BOOL applyAll = (forceAll || !filterId.length || [filterId isEqualToString:@"all"]);
 
     ensure_rootfs_rw();
 
@@ -1939,7 +1940,7 @@ static int cmd_apply_ota_patch(NSString *zipPath, NSString *expectedSha, NSStrin
         if (!pid.length || !pver.length) continue;
 
         if (!applyAll && ![pid isEqualToString:filterId]) continue;
-        if (applyAll) {
+        if (applyAll && !forceAll) {
             NSString *curVer = installed[pid];
             if (curVer.length && compare_dot_versions(curVer, pver) >= 0) continue;
         }
