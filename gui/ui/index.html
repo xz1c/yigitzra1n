@@ -43,6 +43,16 @@
               <div><dt>Images</dt><dd id="fact-prep">-</dd></div>
               <div><dt>Boot Block</dt><dd id="fact-block">-</dd></div>
               <div><dt>Stage</dt><dd id="fact-stage">-</dd></div>
+              <div class="fact-id-row">
+                <dt>Your ID</dt>
+                <dd class="fact-id-cell">
+                  <span id="fact-client-id">-</span>
+                  <span class="copy">
+                    <button type="button" class="btn btn-quiet btn-xs copy-button" command="--copy" commandfor="fact-client-id" aria-label="Copy your support ID">Copy</button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </dd>
+              </div>
             </dl>
           </div>
 
@@ -189,7 +199,13 @@
 
       <section id="tab-messages" class="pane pane-chat" hidden>
         <div class="chat-bar">
-          <span class="mono muted" id="msg-id-label">ID: -</span>
+          <div class="chat-bar-left">
+            <span class="mono muted">ID: <strong id="msg-id-value" class="mono">-</strong></span>
+            <span class="copy">
+              <button type="button" class="btn btn-quiet btn-xs copy-button" command="--copy" commandfor="msg-id-value" aria-label="Copy your support ID">Copy ID</button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </div>
           <div class="chat-bar-right">
             <input id="msg-name-input" class="input input-inline" type="text" maxlength="40" placeholder="Optional handle (e.g. GitHub name)">
             <button type="button" class="btn" id="msg-save-name">Save Name</button>
@@ -197,14 +213,37 @@
           </div>
         </div>
         <div id="msg-error" class="chat-err" hidden></div>
-        <div id="msg-stream" class="chat-feed" role="log" aria-live="polite">
-          <div class="muted">Loading messages...</div>
+        <div class="chat-layout">
+          <div class="chat-main">
+            <div id="msg-stream" class="chat-feed" role="log" aria-live="polite">
+              <div class="muted">Loading messages...</div>
+            </div>
+            <form id="msg-form" class="chat-form">
+              <label for="msg-input" class="visually-hidden">Message</label>
+              <textarea id="msg-input" class="chat-textarea" maxlength="1500" required placeholder="Message Yigit... (Enter to send, Shift+Enter for new line)"></textarea>
+              <button type="submit" id="msg-send-btn" class="btn btn-accent">Send</button>
+            </form>
+          </div>
+          <aside id="crash-drawer" class="crash-drawer" aria-label="Device Analytics and Crash Logs" hidden>
+            <div class="crash-head">
+              <div class="crash-head-title">
+                <strong>Device Crash Logs</strong>
+                <span id="crash-source-label" class="mono muted">iPhone connected</span>
+              </div>
+              <button type="button" class="btn btn-quiet btn-xs" id="crash-refresh-btn">Refresh</button>
+            </div>
+            <div class="crash-filter">
+              <input type="search" id="crash-search" class="input crash-search" placeholder="Filter crash reports..." aria-label="Filter crash reports">
+              <div class="crash-tabs" role="group" aria-label="Log filter">
+                <button type="button" class="btn btn-xs crash-tab active" data-crash-filter="all">All</button>
+                <button type="button" class="btn btn-xs crash-tab" data-crash-filter="panic">Panics</button>
+                <button type="button" class="btn btn-xs crash-tab" data-crash-filter="crash">Crashes</button>
+              </div>
+            </div>
+            <div id="crash-status" class="crash-status muted">Scanning device logs...</div>
+            <div id="crash-list" class="crash-list"></div>
+          </aside>
         </div>
-        <form id="msg-form" class="chat-form">
-          <label for="msg-input" class="visually-hidden">Message</label>
-          <textarea id="msg-input" class="chat-textarea" maxlength="1500" required placeholder="Message Yigit... (Enter to send, Shift+Enter for new line)"></textarea>
-          <button type="submit" id="msg-send-btn" class="btn btn-accent">Send</button>
-        </form>
       </section>
     </main>
 

@@ -6,6 +6,14 @@
   let devStatus = null;
   let logLines = [];
   let chatItems = [];
+  let lastChatSig = "";
+  let msgPollTimer = null;
+  let crashLogs = [];
+  let crashFilter = "all";
+  let crashSearch = "";
+  let crashLoadedForConn = false;
+  let crashLoading = false;
+  let sentCrashPaths = new Set();
   let manualDfuTimer = null;
   let scriptWaitingDfu = false;
   let scriptInDfuCountdown = false;
@@ -30,6 +38,75 @@
 
   const dayFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
   const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const shortDtFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+
+  const copyTimers = new WeakMap();
+  let lastCopyMsg = "";
+  const legacyCopy = (text) => {
+    const prev = document.activeElement;
+    const ta = Object.assign(document.createElement("textarea"), { value: text });
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+    document.body.append(ta);
+    ta.select();
+    try {
+      return document.execCommand("copy");
+    } finally {
+      ta.remove();
+      if (prev && typeof prev.focus === "function") prev.focus({ preventScroll: true });
+    }
+  };
+  const reportCopy = (button, ok) => {
+    const tip = button.nextElementSibling;
+    clearTimeout(copyTimers.get(button));
+    button.removeAttribute("data-copied");
+    button.removeAttribute("data-failed");
+    let msg = ok ? "Copied" : "Copy failed";
+    if (msg === lastCopyMsg) msg += "\u00A0";
+    lastCopyMsg = msg;
+    if (tip) tip.textContent = "";
+    void button.offsetWidth;
+    button.setAttribute(ok ? "data-copied" : "data-failed", "");
+    if (tip) requestAnimationFrame(() => { tip.textContent = msg; });
+    copyTimers.set(button, setTimeout(() => {
+      button.removeAttribute("data-copied");
+      button.removeAttribute("data-failed");
+      if (tip) tip.textContent = "";
+    }, 1800));
+  };
+  const performCopy = async (button, target) => {
+    const text = target.matches("input, textarea") ? target.value.trim() : target.innerText.trim();
+    if (!text || text === "-") {
+      reportCopy(button, false);
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else if (!legacyCopy(text)) {
+        throw new Error("Copy failed");
+      }
+      reportCopy(button, true);
+    } catch {
+      if (legacyCopy(text)) reportCopy(button, true);
+      else reportCopy(button, false);
+    }
+  };
+  if ("CommandEvent" in window) {
+    document.addEventListener("command", (event) => {
+      if (event.command === "--copy" && event.source && event.target) {
+        performCopy(event.source, event.target);
+      }
+    }, true);
+  } else {
+    document.addEventListener("click", (event) => {
+      if (event.defaultPrevented) return;
+      const btn = event.target.closest('button[command="--copy"]');
+      if (!btn) return;
+      const target = document.getElementById(btn.getAttribute("commandfor") || "");
+      if (target) performCopy(btn, target);
+    });
+  }
 
   const appendLinkified = (parent, text) => {
     const str = String(text || "");
@@ -72,7 +149,18 @@
     document.querySelectorAll(".pane").forEach((p) => {
       p.hidden = p.id !== `tab-${tab}`;
     });
-    if (tab === "messages") loadMessages(false);
+    if (tab === "messages") {
+      loadMessages(false);
+      syncCrashDrawer(true);
+      if (!msgPollTimer) {
+        msgPollTimer = setInterval(() => {
+          if (activeTab === "messages") loadMessages(false, true);
+        }, 10000);
+      }
+    } else if (msgPollTimer) {
+      clearInterval(msgPollTimer);
+      msgPollTimer = null;
+    }
   };
 
   document.querySelectorAll(".seg-btn").forEach((b) => {
@@ -402,6 +490,8 @@
     fBlk.className = wsStatus.has_boot_block ? "ok" : "";
 
     document.getElementById("fact-stage").textContent = wsStatus.install_state || "Idle";
+    const cidEl = document.getElementById("fact-client-id");
+    if (cidEl) cidEl.textContent = wsStatus.client_id || "-";
 
     if (wsStatus.running_cmd && !runningCmd) {
       runningCmd = wsStatus.running_cmd;
@@ -439,6 +529,7 @@
       dfuCount.textContent = "OK";
       dfuBar.style.width = "100%";
     }
+    syncCrashDrawer(false);
   };
 
   document.getElementById("btn-refresh").addEventListener("click", () => {
@@ -448,12 +539,131 @@
 
   const updateMsgHeader = () => {
     const cid = (wsStatus && wsStatus.client_id) || "-";
-    document.getElementById("msg-id-label").textContent = `ID: ${cid}`;
+    const idVal = document.getElementById("msg-id-value");
+    if (idVal) idVal.textContent = cid;
+    const fCid = document.getElementById("fact-client-id");
+    if (fCid) fCid.textContent = cid;
     const inp = document.getElementById("msg-name-input");
     if (document.activeElement !== inp && wsStatus && wsStatus.sender_name !== undefined) {
       inp.value = wsStatus.sender_name;
     }
   };
+
+  const fmtSize = (bytes) => {
+    const n = Number(bytes || 0);
+    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${n} B`;
+  };
+
+  const crashDrawer = document.getElementById("crash-drawer");
+  const crashListEl = document.getElementById("crash-list");
+  const crashStatusEl = document.getElementById("crash-status");
+  const crashSourceEl = document.getElementById("crash-source-label");
+
+  const renderCrashList = () => {
+    crashListEl.replaceChildren();
+    const q = crashSearch.trim().toLowerCase();
+    const filtered = crashLogs.filter((item) => {
+      if (crashFilter === "panic" && item.category !== "panic") return false;
+      if (crashFilter === "crash" && item.category !== "crash") return false;
+      if (q && !item.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (!filtered.length) {
+      crashListEl.append(el("div", "crash-status muted", crashLogs.length ? "No matching logs." : "No analytics/crash logs found on device."));
+      return;
+    }
+    for (const item of filtered) {
+      const row = el("div", "crash-item");
+      const info = el("div", "crash-item-info");
+      const nm = el("div", "crash-item-name mono", item.name);
+      nm.title = item.name;
+      const meta = el("div", "crash-item-meta mono");
+      const tag = el("span", `crash-tag ${item.category === "panic" ? "crash-tag-panic" : ""}`, item.category);
+      const dtStr = item.mtime ? shortDtFmt.format(new Date(item.mtime * 1000)) : "-";
+      meta.append(tag, document.createTextNode(`${fmtSize(item.size)} · ${dtStr}`));
+      info.append(nm, meta);
+
+      const sendBtn = el("button", "btn btn-xs", sentCrashPaths.has(item.path) ? "Sent" : "Send");
+      sendBtn.type = "button";
+      if (!sentCrashPaths.has(item.path)) sendBtn.classList.add("btn-accent");
+      sendBtn.addEventListener("click", async () => {
+        sendBtn.disabled = true;
+        sendBtn.textContent = "...";
+        const r = await api("/api/send_crash_log", {
+          method: "POST",
+          body: JSON.stringify({
+            path: item.path,
+            source: item.source,
+            sender_name: document.getElementById("msg-name-input").value.trim(),
+          }),
+        });
+        sendBtn.disabled = false;
+        if (r.ok && r.data.ok) {
+          sentCrashPaths.add(item.path);
+          sendBtn.textContent = "Sent";
+          sendBtn.classList.remove("btn-accent");
+          crashStatusEl.textContent = `Sent ${item.name} to Yigit.`;
+          await loadMessages(false);
+        } else {
+          sendBtn.textContent = "Send";
+          crashStatusEl.textContent = r.data.error || `Failed to send ${item.name}`;
+        }
+      });
+      row.append(info, sendBtn);
+      crashListEl.append(row);
+    }
+  };
+
+  const loadCrashLogs = async (force = false) => {
+    if (crashLoading) return;
+    if (!force && crashLoadedForConn) return;
+    crashLoading = true;
+    crashStatusEl.textContent = "Reading crash logs from iPhone...";
+    const r = await api("/api/crash_logs");
+    crashLoading = false;
+    if (!r.ok || !r.data.ok) {
+      crashLogs = [];
+      crashLoadedForConn = true;
+      crashSourceEl.textContent = "Unavailable";
+      crashStatusEl.textContent = (r.data && r.data.error) || "Could not read device logs.";
+      crashListEl.replaceChildren();
+      return;
+    }
+    crashLogs = Array.isArray(r.data.logs) ? r.data.logs : [];
+    crashLoadedForConn = true;
+    crashSourceEl.textContent = r.data.source === "ssh" ? "USB SSH" : "USB AFC";
+    crashStatusEl.textContent = `${crashLogs.length} report(s) on device — click Send to attach to chat.`;
+    renderCrashList();
+  };
+
+  const syncCrashDrawer = (fromTabOpen) => {
+    const normalConnected = Boolean(devStatus && devStatus.connected && devStatus.mode === "Normal");
+    crashDrawer.hidden = !normalConnected;
+    if (!normalConnected) {
+      crashLoadedForConn = false;
+      crashLogs = [];
+      sentCrashPaths.clear();
+      return;
+    }
+    if (activeTab === "messages" && (fromTabOpen || !crashLoadedForConn)) {
+      loadCrashLogs(false);
+    }
+  };
+
+  document.getElementById("crash-refresh-btn").addEventListener("click", () => loadCrashLogs(true));
+  document.getElementById("crash-search").addEventListener("input", (e) => {
+    crashSearch = e.target.value || "";
+    renderCrashList();
+  });
+  document.querySelectorAll(".crash-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      crashFilter = btn.dataset.crashFilter || "all";
+      document.querySelectorAll(".crash-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      renderCrashList();
+    });
+  });
 
   const renderChat = () => {
     const feed = document.getElementById("msg-stream");
@@ -478,16 +688,20 @@
       const body = el("div", "chat-entry-body");
       appendLinkified(body, it.text);
       entry.append(head, body);
+      if (it.attachment && it.attachment.name) {
+        const pill = el("div", "chat-attach-pill mono", `File: ${it.attachment.name} (${fmtSize(it.attachment.size)})`);
+        entry.append(pill);
+      }
       feed.append(entry);
     }
     feed.scrollTop = feed.scrollHeight;
   };
 
-  const loadMessages = async (peekOnly = false) => {
+  const loadMessages = async (peekOnly = false, silent = false) => {
     const errEl = document.getElementById("msg-error");
     const r = await api("/api/messages", { method: "POST", body: JSON.stringify({ peek: peekOnly }) });
     if (!r.ok || !r.data.ok) {
-      if (!peekOnly) {
+      if (!peekOnly && !silent) {
         errEl.textContent = r.data.error || "Could not load messages";
         errEl.hidden = false;
       }
@@ -508,8 +722,13 @@
       badge.hidden = true;
     }
     if (!peekOnly) {
-      chatItems = Array.isArray(r.data.items) ? r.data.items : [];
-      renderChat();
+      const nextItems = Array.isArray(r.data.items) ? r.data.items : [];
+      const sig = nextItems.map((x) => `${x.uid || ""}:${x.ts || 0}:${(x.text || "").length}:${x.attachment ? x.attachment.id : ""}`).join("|");
+      if (!silent || sig !== lastChatSig) {
+        lastChatSig = sig;
+        chatItems = nextItems;
+        renderChat();
+      }
     }
   };
 
@@ -609,6 +828,11 @@
         askInput.value = "";
         if (!askDlg.open) askDlg.showModal();
         askInput.focus();
+      } else if (msg.type === "updated") {
+        document.getElementById("con-status").textContent = `Updated to v${msg.version || "latest"}`;
+        if (!runningCmd) {
+          setTimeout(() => { window.location.reload(); }, 900);
+        }
       }
     };
     es.onerror = () => {
@@ -624,7 +848,6 @@
   setInterval(refreshDevice, 2000);
   setInterval(refreshStatus, 8000);
   setInterval(() => {
-    if (activeTab === "messages") loadMessages(false);
-    else loadMessages(true);
-  }, 25000);
+    if (activeTab !== "messages") loadMessages(true);
+  }, 30000);
 })();

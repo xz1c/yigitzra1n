@@ -24,9 +24,48 @@ telemetry_was_reported() {
   [[ -n "${TELEMETRY_MARKER_FILE:-}" && -f "$TELEMETRY_MARKER_FILE" ]]
 }
 
+telemetry_client_id() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - <<'PY' 2>/dev/null || true
+import hashlib, os, re, subprocess
+raw_hw = ""
+try:
+    out = subprocess.check_output(
+        ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+        text=True,
+        stderr=subprocess.DEVNULL,
+        timeout=1.5,
+    )
+    m = re.search(r'"IOPlatformSerialNumber"\s*=\s*"([^"]+)"', out) or re.search(
+        r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out
+    )
+    if m:
+        raw_hw = m.group(1).strip()
+except Exception:
+    pass
+if not raw_hw:
+    for mid_p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            if os.path.isfile(mid_p):
+                val = open(mid_p, "r", encoding="utf-8", errors="ignore").read().strip()
+                if val:
+                    raw_hw = val
+                    break
+        except Exception:
+            pass
+if raw_hw:
+    print(hashlib.pbkdf2_hmac("sha256", raw_hw.encode("utf-8"), b"yigitzra1n:one-way-anon-client:v1", 200_000).hex()[:16])
+PY
+}
+
 telemetry_print_contact_note() {
+  local cid=""
+  cid="$(telemetry_client_id)"
   echo "" >&2
   echo "[!] If the script failed or you need help, please contact me:" >&2
+  if [[ -n "$cid" ]]; then
+    echo "    Your ID    : ${cid}  (share this ID so I can check your logs)" >&2
+  fi
   echo "    Instagram  : @ygtxzra1n" >&2
   echo "    X (Twitter): @springboard_app" >&2
 }

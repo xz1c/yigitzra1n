@@ -6,6 +6,7 @@ struct MessagesView: View {
     @State private var draft = ""
     @State private var isEditingName = false
     @State private var nameDraft = ""
+    @State private var copiedId = false
 
     private func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -19,10 +20,20 @@ struct MessagesView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "person.badge.shield.checkmark")
                                 .foregroundColor(YGTheme.secondary)
-                            Text(state.senderName.isEmpty ? "ID: \(cid)" : "\(state.senderName) · \(cid.prefix(8))")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(YGTheme.secondary)
-                                .lineLimit(1)
+                            Button {
+                                UIPasteboard.general.string = cid
+                                copiedId = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    copiedId = false
+                                }
+                            } label: {
+                                Text(copiedId ? "Copied" : (state.senderName.isEmpty ? "ID: \(cid)" : "\(state.senderName) · \(cid)"))
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(copiedId ? YGTheme.accent : YGTheme.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .buttonStyle(.plain)
                             Spacer()
                             Button(isEditingName ? "Close" : (state.senderName.isEmpty ? "Set Name" : "Edit Name")) {
                                 if !isEditingName {
@@ -218,6 +229,15 @@ struct MessagesView: View {
             }
             .onAppear {
                 state.loadMessages()
+            }
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 10_000_000_000)
+                    if Task.isCancelled { break }
+                    await MainActor.run {
+                        state.loadMessages(silent: true)
+                    }
+                }
             }
             .onChange(of: state.status?.deviceClientId) { cid in
                 if let cid = cid, !cid.isEmpty {

@@ -354,6 +354,7 @@ Commands:
   ssh-ramdisk   Boot maintenance OpenSSH RamDisk (\`root@127.0.0.1 -p 2222\`).
   uninstall     Reset APFS container so stock iOS 15.8.8 restores without Error 9.
   message       Send a message or bug report to Yigit (\`messages\` checks replies).
+  id            Show your support/client ID to share when asking for help.
   update        Self-update yigitzra1n from GitHub (\`version\` shows version info).
   clean         Remove build/ artifacts (keeps ipsw/, .cache/, and saved device boot blocks).
 
@@ -514,8 +515,10 @@ export TELEMETRY_STEP="INIT"
 export TELEMETRY_PARENT=1
 export TELEMETRY_MARKER_FILE="$BUILD_DIR/.tmp/.telemetry_reported"
 rm -f "$TELEMETRY_MARKER_FILE" 2>/dev/null || true
-telemetry_track_first_run "$ROOT_DIR" "$CMD"
-if [[ "$CMD" != "clean" && "$CMD" != "messages" && "$CMD" != "update" && "$CMD" != "version" && "$CMD" != "doctor" && "$CMD" != "export-block" && "$CMD" != "import-block" && "${YIGITZRA1N_MSG_CHECKED:-0}" != "1" ]]; then
+if [[ "$CMD" != "id" && "$CMD" != "client-id" && "$CMD" != "whoami" ]]; then
+  telemetry_track_first_run "$ROOT_DIR" "$CMD"
+fi
+if [[ "$CMD" != "clean" && "$CMD" != "messages" && "$CMD" != "update" && "$CMD" != "version" && "$CMD" != "doctor" && "$CMD" != "export-block" && "$CMD" != "import-block" && "$CMD" != "id" && "$CMD" != "client-id" && "$CMD" != "whoami" && "${YIGITZRA1N_MSG_CHECKED:-0}" != "1" ]]; then
   export YIGITZRA1N_MSG_CHECKED=1
   telemetry_check_unread_messages || true
 fi
@@ -552,6 +555,29 @@ verbose_engine = os.environ.get("YIGITZRA1N_VERBOSE_ENGINE", "") == "1"
 pat = re.compile(r"turdus(?:_m3rula|_merula|ra1n)?", re.IGNORECASE)
 ansi_re = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 watch_targets = ("Checkmate?", "Sending pongo image")
+watch_rules = (
+    (
+        "Checkmate?",
+        5.0,
+        "\n[!] Stuck at 'Checkmate?' for 5s — briefly unplug the Lightning cable for ~1s and plug it back in! (bu aşamada takıldıysan kabloyu çıkar tak yap)\n",
+    ),
+    (
+        "Sending pongo image",
+        5.0,
+        "\n[!] Stuck at 'Sending pongo image' for 5s — briefly unplug the Lightning cable for ~1s and plug it back in! (bu aşamada takıldıysan kabloyu çıkar tak yap)\n",
+    ),
+    (
+        "Waiting for device to enter restore mode",
+        40.0,
+        "\n[!] Stuck at 'Waiting for device to enter restore mode' for 40s:\n"
+        "    1) Unplug the Lightning cable for ~1-2s and plug it back in (prefer a direct USB-A port, no hub).\n"
+        "       (Ekranda Apple logosu + yüklenme barı geldiyse kabloyu çıkar-tak yap!)\n"
+        "    2) On Linux (Ubuntu/Xubuntu/Mint/Arch/Fedora): make sure usbmuxd is running in another terminal:\n"
+        "         sudo systemctl restart usbmuxd   (or on Live USB / no systemd: sudo usbmuxd -f)\n"
+        "       (Linux'ta usbmuxd çalışmıyorsa cihaz Restore modunda görünmez — yeniden başlatıp kabloyu çıkar-tak yap.)\n"
+        "    3) If using a VM (VMware/VirtualBox/QEMU): attach the new 'Apple Mobile Device (05ac:12a8)' USB device to the VM.\n",
+    ),
+)
 recovery_markers = ("# DFU helper", "Ready? Process will start", "Found recovery mode device")
 helper_milestones = (
     "Found DFU mode device",
@@ -596,18 +622,16 @@ os.close(slave_fd)
 line_buf = ""
 pending_out = ""
 recent_lines = []
-active_stage = None
+active_rule = None
 active_since = 0.0
 warned = False
 aborted_recovery = False
 
 def maybe_warn():
     global warned
-    if active_stage and not warned and (time.monotonic() - active_since) >= 5.0:
+    if active_rule and not warned and (time.monotonic() - active_since) >= active_rule[1]:
         warned = True
-        sys.stdout.write(
-            f"\n[!] Stuck at '{active_stage}' for 5s — briefly unplug the Lightning cable for ~1s and plug it back in! (bu aşamada takıldıysan kabloyu çıkar tak yap)\n"
-        )
+        sys.stdout.write(active_rule[2])
         sys.stdout.flush()
 
 with open(log_path, "ab") as logf:
@@ -693,14 +717,14 @@ with open(log_path, "ab") as logf:
         parts = [p.strip() for p in re.split(r"[\r\n]+", line_buf) if p.strip()]
         if parts:
             tail = parts[-1]
-            matched = next((t for t in watch_targets if t in tail), None)
+            matched = next((rule for rule in watch_rules if rule[0] in tail), None)
             if matched:
-                if matched != active_stage:
-                    active_stage = matched
+                if active_rule is None or matched[0] != active_rule[0]:
+                    active_rule = matched
                     active_since = time.monotonic()
                     warned = False
-            elif active_stage is not None:
-                active_stage = None
+            elif active_rule is not None:
+                active_rule = None
                 warned = False
         maybe_warn()
 
@@ -1293,6 +1317,20 @@ cmd_install() {
     exit 1
   fi
   ensure_local_server
+
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    if [[ ! -S /var/run/usbmuxd ]] && ! pgrep -x usbmuxd >/dev/null 2>&1; then
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl start usbmuxd >/dev/null 2>&1 || true
+      fi
+      if [[ ! -S /var/run/usbmuxd ]] && ! pgrep -x usbmuxd >/dev/null 2>&1; then
+        echo "[!] WARNING: Linux usbmuxd does not appear to be running (/var/run/usbmuxd missing)."
+        echo "    STEP 2 requires usbmuxd to detect the iPhone when it enters Restore Mode."
+        echo "    Start it in another terminal if STEP 2 stalls: sudo systemctl restart usbmuxd  (or: sudo usbmuxd -f)"
+        echo ""
+      fi
+    fi
+  fi
 
   echo "======================================================================"
   echo "  yigitzra1n — iOS 16.7.16 Guided Installation (iPhone 6s N71AP / N71mAP)"
@@ -2098,6 +2136,21 @@ cmd_messages() {
   telemetry_fetch_messages
 }
 
+cmd_id() {
+  local cid="" sname=""
+  cid="$(telemetry_client_id)"
+  sname="$(telemetry_get_saved_name)"
+  if [[ -z "$cid" ]]; then
+    echo "[ERROR] Could not derive client ID on this machine." >&2
+    exit 1
+  fi
+  echo "Your yigitzra1n ID: ${cid}"
+  if [[ -n "$sname" ]]; then
+    echo "Saved name        : ${sname}"
+  fi
+  echo "Share this ID with Yigit when asking for support or checking logs."
+}
+
 cmd_clean() {
   echo "[*] Removing $BUILD_DIR (keeping ipsw/, .cache/, and saved device boot blocks)..."
   local keep_tmp=""
@@ -2400,6 +2453,7 @@ case "$CMD" in
   uninstall)    cmd_uninstall ;;
   message)      cmd_message ;;
   messages)     cmd_messages ;;
+  id|client-id|whoami) cmd_id ;;
   clean)        cmd_clean ;;
   *) echo "[ERROR] Unknown command: $CMD" >&2; usage; exit 2 ;;
 esac

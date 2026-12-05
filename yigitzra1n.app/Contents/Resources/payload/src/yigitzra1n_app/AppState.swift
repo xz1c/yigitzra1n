@@ -293,21 +293,30 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(clean, forKey: Self.senderNameKey)
     }
 
-    func loadMessages() {
+    func loadMessages(silent: Bool = false) {
         guard let cid = status?.deviceClientId, !cid.isEmpty else { return }
-        isLoadingMessages = true
-        messagesError = nil
+        if !silent {
+            isLoadingMessages = true
+            messagesError = nil
+        }
         NetworkService.shared.fetchMessages(clientId: cid) { result in
             DispatchQueue.main.async {
-                self.isLoadingMessages = false
+                if !silent {
+                    self.isLoadingMessages = false
+                }
                 switch result {
                 case .success(let (list, remoteName)):
-                    self.chatItems = list
+                    if self.chatItems.count != list.count || self.chatItems.last?.uid != list.last?.uid || self.chatItems.last?.text != list.last?.text {
+                        self.chatItems = list
+                    }
+                    self.messagesError = nil
                     if self.senderName.isEmpty && !remoteName.isEmpty {
                         self.updateSenderName(remoteName)
                     }
                 case .failure(let err):
-                    self.messagesError = err.localizedDescription
+                    if !silent {
+                        self.messagesError = err.localizedDescription
+                    }
                 }
             }
         }

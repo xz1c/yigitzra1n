@@ -285,6 +285,67 @@ html, body {
 .facts dd.ok { color: var(--ok); }
 .facts dd.warn { color: var(--warn); }
 
+.fact-id-row {
+  align-items: center;
+}
+
+.fact-id-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.3rem;
+  overflow: visible !important;
+}
+
+.btn-xs {
+  padding: 2px 6px;
+  font-size: 10.5px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+
+.copy {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.copy-tip {
+  position: absolute;
+  inset-block-end: calc(100% + 4px);
+  inset-inline-end: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--chrome);
+  color: var(--text);
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease;
+  z-index: 20;
+}
+
+.copy-button[data-copied] + .copy-tip,
+.copy-button[data-failed] + .copy-tip {
+  opacity: 1;
+}
+
+.copy-button[data-copied] {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.copy-button[data-failed] {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-tip { transition: none; }
+}
+
 .cmd-col {
   display: flex;
   flex-direction: column;
@@ -498,10 +559,170 @@ html, body {
   flex-shrink: 0;
 }
 
+.chat-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
 .chat-bar-right {
   display: flex;
   align-items: center;
   gap: 0.35rem;
+}
+
+.chat-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.chat-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.crash-drawer {
+  width: 300px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.crash-drawer[hidden] {
+  display: none;
+}
+
+.crash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.5rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.crash-head-title {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.crash-head-title strong {
+  font-size: 12px;
+}
+
+.crash-head-title span {
+  font-size: 10.5px;
+}
+
+.crash-filter {
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.crash-search {
+  width: 100%;
+  padding: 4px 7px;
+  font-size: 11.5px;
+}
+
+.crash-tabs {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.crash-tab.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.crash-status {
+  padding: 0.38rem 0.7rem;
+  font-size: 11px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.crash-status:empty {
+  display: none;
+}
+
+.crash-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.crash-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.crash-item-info {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.crash-item-name {
+  font-size: 11px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crash-item-meta {
+  font-size: 10px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.crash-tag {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  text-transform: uppercase;
+}
+
+.crash-tag-panic {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+.chat-attach-pill {
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  font-size: 11px;
 }
 
 .input-inline {
@@ -705,4 +926,6 @@ html, body {
 
 @media (max-width: 780px) {
   .main-split, .dfu-split, .tool-row { grid-template-columns: 1fr; }
+  .chat-layout { flex-direction: column; }
+  .crash-drawer { width: 100%; max-height: 210px; border-left: 0; border-top: 1px solid var(--line); }
 }

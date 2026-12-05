@@ -32,6 +32,20 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Za-z
 TELEMETRY_EVENT_URL = os.environ.get("YIGITZRA1N_TELEMETRY_URL", "https://telemetry.yigitz.com/v1/event")
 TELEMETRY_MSG_URL = os.environ.get("YIGITZRA1N_MESSAGE_URL", "https://telemetry.yigitz.com/v1/message")
 TELEMETRY_MSGS_URL = os.environ.get("YIGITZRA1N_MESSAGES_URL", "https://telemetry.yigitz.com/v1/messages")
+TELEMETRY_MSG_FILE_URL = os.environ.get("YIGITZRA1N_MESSAGE_FILE_URL", "https://telemetry.yigitz.com/v1/message_file")
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+import usb_ssh
+
+CRASH_ALLOWED_PREFIXES = (
+    "/private/var/mobile/Library/Logs/CrashReporter/",
+    "/var/mobile/Library/Logs/CrashReporter/",
+    "/Library/Logs/CrashReporter/",
+)
+CRASH_ALLOWED_EXTS = (".ips", ".ips.synced", ".crash", ".panic", ".log", ".diag", ".analytics")
+MAX_CRASH_UPLOAD_BYTES = 5 * 1024 * 1024
 
 ALLOWED_CMDS = {
     "doctor",
@@ -225,6 +239,170 @@ def probe_usb_device(root_dir: Path) -> dict:
         "supported": True,
     }
 
+def _classify_crash_name(name: str) -> str:
+    low = name.lower()
+    if low.startswith("panic-full") or low.startswith("panic-base") or "panic" in low:
+        return "panic"
+    if low.endswith((".ips", ".ips.synced", ".crash")):
+        return "crash"
+    return "log"
+
+
+def _is_allowed_crash_name(name: str) -> bool:
+    low = name.lower()
+    if not low or low.startswith("."):
+        return False
+    return any(low.endswith(ext) for ext in CRASH_ALLOWED_EXTS)
+
+
+def list_device_crash_logs(root_dir: Path, cache_dir: Path) -> dict:
+    # 1. Primary path: USB SSH (works without pairing on yigitzra1n iOS 16 and sees daemon/panic logs too)
+    ssh_err = ""
+    try:
+        with usb_ssh.open_usb_ssh(host="127.0.0.1", explicit_port=0, wait_tries=3) as (host, _port, pw, opts):
+            remote_script = (
+                "for d in /private/var/mobile/Library/Logs/CrashReporter "
+                "/private/var/mobile/Library/Logs/CrashReporter/Panics "
+                "/private/var/mobile/Library/Logs/CrashReporter/Retired "
+                "/Library/Logs/CrashReporter; do "
+                "[ -d \"$d\" ] || continue; "
+                "find \"$d\" -maxdepth 1 -type f 2>/dev/null; "
+                "done | sort -u | while IFS= read -r f; do "
+                "st=$(stat -f '%m|%z' \"$f\" 2>/dev/null || stat -c '%Y|%s' \"$f\" 2>/dev/null || echo '0|0'); "
+                "printf '%s|%s\\n' \"$st\" \"$f\"; "
+                "done"
+            )
+            r = subprocess.run(
+                ["sshpass", "-p", pw, "ssh", *opts, f"root@{host}", remote_script],
+                capture_output=True,
+                text=True,
+                timeout=12.0,
+            )
+            if r.returncode == 0:
+                items = []
+                for ln in r.stdout.splitlines():
+                    parts = ln.split("|", 2)
+                    if len(parts) != 3:
+                        continue
+                    try:
+                        mtime = int(parts[0] or "0")
+                        size = int(parts[1] or "0")
+                    except ValueError:
+                        continue
+                    fpath = parts[2].strip()
+                    fname = os.path.basename(fpath)
+                    if not _is_allowed_crash_name(fname) or size <= 0:
+                        continue
+                    items.append(
+                        {
+                            "name": fname,
+                            "path": fpath,
+                            "size": size,
+                            "mtime": mtime,
+                            "category": _classify_crash_name(fname),
+                            "source": "ssh",
+                        }
+                    )
+                items.sort(key=lambda x: (x["mtime"], x["name"]), reverse=True)
+                return {"ok": True, "source": "ssh", "logs": items[:150], "error": ""}
+            ssh_err = r.stderr.strip()
+    except Exception as exc:
+        ssh_err = str(exc)
+
+    # 2. Fallback path: libimobiledevice idevicecrashreport -k (keeps files on device)
+    icr = find_tool(root_dir, "idevicecrashreport")
+    idev_id = find_tool(root_dir, "idevice_id")
+    if icr and idev_id:
+        try:
+            r_id = subprocess.run([idev_id, "-l"], capture_output=True, text=True, timeout=2.0)
+            udids = [ln.strip() for ln in r_id.stdout.splitlines() if ln.strip()]
+            if udids:
+                afc_dir = cache_dir / "afc"
+                if afc_dir.exists():
+                    shutil.rmtree(afc_dir, ignore_errors=True)
+                afc_dir.mkdir(parents=True, exist_ok=True)
+                r_pull = subprocess.run(
+                    [icr, "-u", udids[0], "-k", str(afc_dir)],
+                    capture_output=True,
+                    text=True,
+                    timeout=18.0,
+                )
+                if r_pull.returncode == 0:
+                    items = []
+                    for fp in afc_dir.rglob("*"):
+                        if not fp.is_file() or fp.is_symlink():
+                            continue
+                        if not _is_allowed_crash_name(fp.name):
+                            continue
+                        try:
+                            st = fp.stat()
+                        except OSError:
+                            continue
+                        if st.st_size <= 0:
+                            continue
+                        rel = str(fp.relative_to(afc_dir))
+                        items.append(
+                            {
+                                "name": fp.name,
+                                "path": rel,
+                                "size": int(st.st_size),
+                                "mtime": int(st.st_mtime),
+                                "category": _classify_crash_name(fp.name),
+                                "source": "afc",
+                            }
+                        )
+                    items.sort(key=lambda x: (x["mtime"], x["name"]), reverse=True)
+                    return {"ok": True, "source": "afc", "logs": items[:150], "error": ""}
+        except Exception:
+            pass
+
+    return {
+        "ok": False,
+        "source": "none",
+        "logs": [],
+        "error": ssh_err or "Could not read device logs over USB SSH or AFC (unlock & trust device or boot iOS 16).",
+    }
+
+
+def read_device_crash_log(source: str, path: str, cache_dir: Path) -> tuple[bytes, str]:
+    if source == "ssh":
+        if not path or "\n" in path or "\r" in path or "'" in path or ".." in Path(path).parts:
+            raise ValueError("Invalid remote crash log path")
+        if not any(path.startswith(pref) for pref in CRASH_ALLOWED_PREFIXES):
+            raise ValueError("Path is outside CrashReporter directories")
+        fname = os.path.basename(path)
+        if not _is_allowed_crash_name(fname):
+            raise ValueError("Unsupported crash log file type")
+        with usb_ssh.open_usb_ssh(host="127.0.0.1", explicit_port=0, wait_tries=4) as (host, _port, pw, opts):
+            r = subprocess.run(
+                ["sshpass", "-p", pw, "ssh", *opts, f"root@{host}", f"head -c {MAX_CRASH_UPLOAD_BYTES + 1} '{path}'"],
+                capture_output=True,
+                timeout=20.0,
+            )
+            if r.returncode != 0:
+                raise RuntimeError(f"Failed reading {fname} over USB SSH: {r.stderr.decode('utf-8', 'replace').strip()}")
+            raw = r.stdout
+            if not raw:
+                raise RuntimeError(f"Empty file: {fname}")
+            if len(raw) > MAX_CRASH_UPLOAD_BYTES:
+                raise RuntimeError(f"File exceeds 5 MB limit: {fname}")
+            return raw, fname
+
+    if source == "afc":
+        afc_dir = (cache_dir / "afc").resolve()
+        fp = (afc_dir / path).resolve()
+        if not fp.is_file() or not str(fp).startswith(str(afc_dir) + os.sep):
+            raise ValueError("Cached AFC crash log not found (refresh list and retry)")
+        if not _is_allowed_crash_name(fp.name):
+            raise ValueError("Unsupported crash log file type")
+        raw = fp.read_bytes()
+        if not raw or len(raw) > MAX_CRASH_UPLOAD_BYTES:
+            raise RuntimeError("Invalid or oversized crash log")
+        return raw, fp.name
+
+    raise ValueError("Unsupported crash log source")
+
+
 def read_version(root_dir: Path) -> str:
     vf = root_dir / "VERSION"
     if vf.is_file():
@@ -275,6 +453,7 @@ class BridgeState:
         self.askpass_pending: bool = False
         self.askpass_prompt: str = ""
         self.shim_dir = Path(tempfile.mkdtemp(prefix="yigitz_gui_shim_"))
+        self.crash_cache_dir = Path(tempfile.mkdtemp(prefix="yigitz_gui_crash_"))
         self._setup_sudo_shim()
 
     def _setup_sudo_shim(self) -> None:
@@ -314,6 +493,7 @@ class BridgeState:
     def cleanup(self) -> None:
         self.stop_command()
         shutil.rmtree(self.shim_dir, ignore_errors=True)
+        shutil.rmtree(self.crash_cache_dir, ignore_errors=True)
 
     def broadcast(self, event_type: str, data: dict) -> None:
         payload = {"type": event_type, "ts": int(time.time()), **data}
@@ -552,6 +732,11 @@ def make_handler(state: BridgeState, ui_dir: Path):
                 self._send_json(200, probe_usb_device(state.root_dir))
                 return
 
+            if path == "/api/crash_logs":
+                res = list_device_crash_logs(state.root_dir, state.crash_cache_dir)
+                self._send_json(200, res)
+                return
+
             if path == "/api/askpass_wait":
                 pw = state.request_askpass("yigitzra1n requires administrator privileges:")
                 if pw is None:
@@ -769,6 +954,58 @@ def make_handler(state: BridgeState, ui_dir: Path):
                     self._send_json(502, {"ok": False, "error": str(exc)})
                 return
 
+            if path == "/api/send_crash_log":
+                cid = derive_client_id()
+                if not cid:
+                    self._send_json(400, {"ok": False, "error": "Could not derive client_id"})
+                    return
+                src_kind = str(data.get("source") or "ssh").strip()
+                log_path = str(data.get("path") or "").strip()
+                note = str(data.get("note") or "").strip()[:300]
+                sname = str(data.get("sender_name") or "").strip()[:40]
+                if sname:
+                    save_sender_name(sname)
+                else:
+                    sname = load_sender_name()
+                try:
+                    raw_bytes, fname = read_device_crash_log(src_kind, log_path, state.crash_cache_dir)
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                headers = {
+                    "Content-Type": "application/octet-stream",
+                    "User-Agent": f"yigitzra1n-gui/{read_version(state.root_dir)}",
+                    "X-Client-Id": cid,
+                    "X-Filename": urllib.parse.quote(fname, safe=""),
+                    "X-Host-Arch": os.uname().machine[:24],
+                    "X-Host-OS": host_os_label()[:48],
+                    "X-Tool-Version": f"gui-{read_version(state.root_dir)}"[:32],
+                }
+                if sname:
+                    headers["X-Sender-Name"] = urllib.parse.quote(sname, safe="")
+                if note:
+                    headers["X-Message"] = urllib.parse.quote(note, safe="")
+                try:
+                    req = urllib.request.Request(
+                        TELEMETRY_MSG_FILE_URL,
+                        data=raw_bytes,
+                        headers=headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=25) as resp:
+                        body = json.loads(resp.read().decode("utf-8"))
+                    self._send_json(201, body)
+                except urllib.error.HTTPError as e:
+                    detail = ""
+                    try:
+                        detail = e.read().decode("utf-8", errors="ignore")
+                    except Exception:
+                        pass
+                    self._send_json(e.code, {"ok": False, "error": detail or f"HTTP {e.code}"})
+                except Exception as exc:
+                    self._send_json(502, {"ok": False, "error": str(exc)})
+                return
+
             self._send_json(404, {"error": "not_found"})
 
     return GuiHandler
@@ -818,6 +1055,27 @@ def track_gui_first_run(root_dir: Path) -> None:
         pass
 
 
+def run_startup_auto_update(state: BridgeState) -> None:
+    if os.environ.get("YIGITZRA1N_NO_UPDATE") == "1":
+        return
+    updater = state.root_dir / "scripts/self_update.py"
+    if not updater.is_file():
+        return
+    try:
+        r = subprocess.run(
+            [sys.executable, str(updater), "--root", str(state.root_dir), "--mode", "auto"],
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        if r.returncode == 10:
+            ver = read_version(state.root_dir)
+            state.broadcast("log", {"line": f"[+] Auto-updated yigitzra1n to v{ver} from GitHub."})
+            state.broadcast("updated", {"version": ver})
+    except Exception:
+        pass
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
@@ -837,6 +1095,7 @@ def main() -> None:
     sock.close()
 
     state = BridgeState(root_dir, token, bound_port)
+    threading.Thread(target=run_startup_auto_update, args=(state,), daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", bound_port), make_handler(state, ui_dir))
     server.daemon_threads = True
 
