@@ -191,7 +191,26 @@ def main() -> int:
         if path_7z:
             p_ok(f"7z: {path_7z}")
         else:
-            p_fail("Missing 7z/7zz (sudo apt install 7zip || sudo apt install p7zip-full)")
+            p_fail("Missing 7z/7zz (install 7zip / p7zip-full / p7zip)")
+
+        for hdr_rel, pkg_hint in (
+            ("openssl/sha.h", "libssl-dev / openssl-devel / openssl"),
+            ("zlib.h", "zlib1g-dev / zlib-devel / zlib"),
+        ):
+            hdr_found = next(
+                (p for p in (f"/usr/include/{hdr_rel}", f"/usr/local/include/{hdr_rel}", f"/usr/include/x86_64-linux-gnu/{hdr_rel}") if os.path.isfile(p)),
+                "",
+            )
+            if hdr_found:
+                p_ok(f"{hdr_rel}: {hdr_found}")
+            else:
+                p_fail(f"Missing C header {hdr_rel} (install {pkg_hint})")
+
+        rc_venv, _, _ = run_cmd([sys.executable, "-c", "import venv, ensurepip"], timeout=5.0)
+        if rc_venv == 0:
+            p_ok("python3 venv + ensurepip: available")
+        else:
+            p_fail("Missing python3-venv / ensurepip (sudo apt install python3-venv)")
 
         print("\n[3] Linux USB/SSH & iOS SDK Dependencies")
         for tool in ("zstd", "iproxy", "idevice_id", "ideviceinfo", "irecovery", "sshpass"):
