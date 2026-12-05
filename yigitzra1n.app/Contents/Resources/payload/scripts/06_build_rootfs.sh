@@ -483,8 +483,7 @@ mkdir -p "$MNT_R16/usr/local/share/backups"
 for tm_board in N71AP N71mAP; do
   tm_p="$MNT_R16/System/Library/ThermalMonitor/${tm_board}-Info.plist"
   if [[ -f "$tm_p" ]]; then
-    "$VENV_PY" "$ROOT_DIR/scripts/patch_thermal_plist.py" "$tm_p" \
-      --backup "$MNT_R16/usr/local/share/backups/${tm_board}-Info.plist.orig"
+    cp -f "$tm_p" "$MNT_R16/usr/local/share/backups/${tm_board}-Info.plist.orig"
     chown root:wheel "$tm_p" "$MNT_R16/usr/local/share/backups/${tm_board}-Info.plist.orig"
     chmod 644 "$tm_p" "$MNT_R16/usr/local/share/backups/${tm_board}-Info.plist.orig"
   fi

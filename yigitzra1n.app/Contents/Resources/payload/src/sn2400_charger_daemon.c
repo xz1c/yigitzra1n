@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <mach/mach.h>
+#include <notify.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -440,6 +441,23 @@ static void push_pmu_props(int ext_connected, int inst_ma, const bq_t *bq) {
     p_rel(chg);
 }
 
+static int g_therm_tok = -1;
+static uint64_t read_thermal_pressure_level(void) {
+    if (g_therm_tok < 0) {
+        int tok = -1;
+        if (notify_register_check("com.apple.system.thermalpressurelevel", &tok) == NOTIFY_STATUS_OK) {
+            g_therm_tok = tok;
+        } else {
+            return 0;
+        }
+    }
+    uint64_t state = 0;
+    if (notify_get_state(g_therm_tok, &state) != NOTIFY_STATUS_OK) {
+        return 0;
+    }
+    return state;
+}
+
 static void apply_charge_cycle(io_connect_t tc, int max_ma, int *eff_ma, int *good_vbus_cnt,
                                int vbus_mv, bq_t *last_bq, int do_bq_sample) {
     if (do_bq_sample) {
@@ -483,12 +501,23 @@ static void apply_charge_cycle(io_connect_t tc, int max_ma, int *eff_ma, int *go
 
     int target_ma = *eff_ma;
     int allow_charge = vreg_ok;
+    uint64_t tp_level = read_thermal_pressure_level();
+    if (tp_level >= 30) {
+        allow_charge = 0;
+    } else if (tp_level >= 20) {
+        if (target_ma > 500) target_ma = 500;
+    } else if (tp_level >= 10) {
+        if (target_ma > 750) target_ma = 750;
+    }
+
     if (last_bq->ok) {
         double temp_c = (last_bq->temp_01k - 2731.5) / 10.0;
-        if (temp_c < 2.0 || temp_c >= 47.0 || last_bq->volt_mv >= 4370) {
+        if (temp_c < 2.0 || temp_c >= 45.0 || last_bq->volt_mv >= 4370) {
             allow_charge = 0;
-        } else if (temp_c >= 43.0) {
-            target_ma = 500;
+        } else if (temp_c >= 40.0) {
+            if (target_ma > 500) target_ma = 500;
+        } else if (temp_c >= 37.0) {
+            if (target_ma > 750) target_ma = 750;
         }
     }
 
@@ -537,8 +566,8 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_sig);
 
     restore_boot_clock();
-    diag_log(aop_clock_only ? "sn2400_charger_daemon v9 starting (aop-clock-only real-SEP mode)"
-                            : "sn2400_charger_daemon v9 starting");
+    diag_log(aop_clock_only ? "sn2400_charger_daemon v10 starting (aop-clock-only real-SEP mode)"
+                            : "sn2400_charger_daemon v10 starting (thermal-aware low-wakeup)");
 
     void *ik = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
     if (!ik) return 1;
@@ -625,13 +654,13 @@ int main(int argc, char **argv) {
     memset(&last_bq, 0, sizeof(last_bq));
 
     while (!g_stop) {
-        if (!pmrd_done && (sec % 2) == 0) {
+        if (!pmrd_done && (sec % 6) == 0) {
             ensure_rootdomain_nosleep(&pmrd_done);
         }
-        if ((id_idle == 0 || id_sys == 0) && (sec % 2) == 0) {
+        if ((id_idle == 0 || id_sys == 0) && (sec % 6) == 0) {
             ensure_sleep_assertions(&id_idle, &id_sys);
         }
-        if (!aop_ready && (sec % 5) == 0) {
+        if (!aop_ready && (sec % 10) == 0) {
             ensure_d2255_rails();
             aop_ready = ensure_aop_firmware();
         }
@@ -641,11 +670,13 @@ int main(int argc, char **argv) {
 
         int vbus = (ok7 && ((r07 & 0x20u) != 0));
         int vbus_mv = 0;
-        if (read_sn2400_vbus_mv(tc, &vbus_mv) == 0) {
-            if (vbus_mv >= 3800) {
-                vbus = 1;
-            } else if (vbus_mv < 3200) {
-                vbus = 0;
+        if (vbus || (sec % 9) == 0 || last_ext != 0) {
+            if (read_sn2400_vbus_mv(tc, &vbus_mv) == 0) {
+                if (vbus_mv >= 3800) {
+                    vbus = 1;
+                } else if (vbus_mv < 3200) {
+                    vbus = 0;
+                }
             }
         }
         int edge = (vbus != last_ext);
@@ -654,11 +685,10 @@ int main(int argc, char **argv) {
             eff_ma = max_ma;
             good_vbus_cnt = 0;
             if (edge) {
-
                 push_pmu_props(0, last_bq.ok && last_bq.avg_ma < 0 ? last_bq.avg_ma : -150, &last_bq);
                 last_push_sec = sec;
             }
-            if (edge || (sec - last_bq_sec) >= 8 || !last_bq.ok) {
+            if (edge || (sec - last_bq_sec) >= 30 || !last_bq.ok) {
                 uint8_t r1d = 0;
                 if (r8(tc, 0x1d, &r1d) == 0 && (r1d & 0x06u) != 0x06u) {
                     hdq_to_bmu(tc);
@@ -671,7 +701,7 @@ int main(int argc, char **argv) {
                 push_pmu_props(0, last_bq.ok ? last_bq.avg_ma : -150, &last_bq);
                 last_push_sec = sec;
                 last_ext = 0;
-            } else if ((sec - last_push_sec) >= 5) {
+            } else if ((sec - last_push_sec) >= 30) {
                 push_pmu_props(0, last_bq.ok ? last_bq.avg_ma : -150, &last_bq);
                 last_push_sec = sec;
             }
@@ -679,18 +709,16 @@ int main(int argc, char **argv) {
             if (edge) {
                 eff_ma = max_ma;
                 good_vbus_cnt = 0;
-
                 push_pmu_props(1, (last_bq.ok && last_bq.avg_ma > 0) ? last_bq.avg_ma : max_ma, &last_bq);
                 last_push_sec = sec;
             }
-            int need_bq = edge || (!last_bq.ok && (sec - last_bq_sec) >= 2) || ((sec - last_bq_sec) >= 15);
+            int need_bq = edge || (!last_bq.ok && (sec - last_bq_sec) >= 4) || ((sec - last_bq_sec) >= 20);
             if (edge || need_bq) {
                 apply_charge_cycle(tc, max_ma, &eff_ma, &good_vbus_cnt, vbus_mv, &last_bq, need_bq);
                 if (need_bq) last_bq_sec = sec;
                 last_push_sec = sec;
                 last_ext = 1;
-            } else if ((sec - last_push_sec) >= 5) {
-
+            } else if ((sec - last_push_sec) >= 20) {
                 int rep_ma = (last_bq.ok && last_bq.avg_ma > 0) ? last_bq.avg_ma : eff_ma;
                 push_pmu_props(1, rep_ma, &last_bq);
                 last_push_sec = sec;
@@ -705,8 +733,9 @@ int main(int argc, char **argv) {
             }
         }
 
-        sec++;
-        sleep(1);
+        int step = vbus ? 2 : 3;
+        sec += step;
+        sleep((unsigned int)step);
     }
 
     save_clock(time(NULL));

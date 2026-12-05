@@ -97,18 +97,60 @@ _find_libusb_linux() {
   ldconfig -p 2>/dev/null | grep -q 'libusb-1\.0\.so'
 }
 
-check_linux_cli_tools() {
-  local missing=()
+_find_header_linux() {
+  local rel="$1"
+  local base
+  for base in /usr/include /usr/local/include /usr/include/x86_64-linux-gnu; do
+    if [[ -f "${base}/${rel}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+_refresh_linux_path() {
+  local _p
+  for _p in "$ROOT_DIR/tools/host_bin/linux-$HOST_ARCH" "$ROOT_DIR/tools/host_bin/linux-x86_64"; do
+    if [[ -d "$_p" ]]; then
+      if [[ ":$PATH:" != *":$_p:"* ]]; then
+        export PATH="$_p:$PATH"
+      fi
+      if [[ ":${LD_LIBRARY_PATH:-}:" != *":$_p:"* ]]; then
+        export LD_LIBRARY_PATH="$_p${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+      fi
+    fi
+  done
+  for _p in "/usr/local/bin" "/usr/sbin" "/sbin" /usr/lib/llvm-*/bin; do
+    if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then
+      export PATH="$PATH:$_p"
+    fi
+  done
+  hash -r 2>/dev/null || true
+}
+
+_collect_linux_missing() {
+  LINUX_MISSING=()
   local tool
   for tool in curl tar unzip ar python3 clang cc ld.lld llvm-otool zstd iproxy irecovery sshpass 7z fsck.hfsplus apfs-tool dmg ldid img4 arm64-apple-darwin-ld; do
     if [[ "$tool" == "7z" ]]; then
-      command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || missing+=("7z/7zz")
+      command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || LINUX_MISSING+=("7z/7zz")
       continue
     fi
-    command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+    command -v "$tool" >/dev/null 2>&1 || LINUX_MISSING+=("$tool")
   done
   if ! _find_libusb_linux; then
-    missing+=("libusb-1.0")
+    LINUX_MISSING+=("libusb-1.0")
+  fi
+  if ! _find_header_linux "openssl/sha.h"; then
+    LINUX_MISSING+=("openssl/sha.h(libssl-dev)")
+  fi
+  if ! _find_header_linux "zlib.h"; then
+    LINUX_MISSING+=("zlib.h(zlib1g-dev)")
+  fi
+  if command -v python3 >/dev/null 2>&1 && [[ ! -x "$VENV_DIR/bin/python3" ]]; then
+    if ! python3 -c "import venv, ensurepip" >/dev/null 2>&1; then
+      LINUX_MISSING+=("python3-venv")
+    fi
   fi
 
   if command -v ldd >/dev/null 2>&1; then
@@ -118,22 +160,266 @@ check_linux_cli_tools() {
       [[ -n "$tool_path" && -x "$tool_path" ]] || continue
       if ldd "$tool_path" 2>/dev/null | grep -q "not found"; then
         missing_libs="$(ldd "$tool_path" 2>/dev/null | awk '/not found/ {print $1}' | paste -sd, -)"
-        missing+=("${tool}[missing:${missing_libs}]")
+        LINUX_MISSING+=("${tool}[missing:${missing_libs}]")
       fi
     done
   fi
+}
 
-  if (( ${#missing[@]} > 0 )); then
-    echo "[ERROR] Missing Linux dependencies: ${missing[*]}" >&2
+_print_linux_manual_install_hint() {
+  if command -v apt-get >/dev/null 2>&1; then
     echo "        Install Ubuntu/Debian/Mint packages:" >&2
-    echo "          sudo apt update && sudo apt install -y curl tar unzip binutils python3 python3-venv clang lld llvm zstd libimobiledevice-utils libusbmuxd-tools usbmuxd libirecovery-1.0-dev irecovery sshpass hfsprogs libusb-1.0-0-dev libssl-dev zlib1g-dev libjson-c5 libplist-2.0-4 libwebkit2gtk-4.1-0 zenity" >&2
+    echo "          sudo apt update && sudo apt install -y curl tar unzip binutils python3 python3-venv clang lld llvm zstd libimobiledevice-utils libusbmuxd-tools usbmuxd libirecovery-1.0-dev irecovery sshpass hfsprogs libusb-1.0-0-dev libssl-dev zlib1g-dev libjson-c5 libplist-2.0-4 zenity" >&2
     echo "          sudo apt install -y 7zip || sudo apt install -y p7zip-full" >&2
+  elif command -v pacman >/dev/null 2>&1; then
+    echo "        Install Arch Linux packages:" >&2
+    echo "          sudo pacman -Sy --needed curl tar unzip binutils python clang lld llvm zstd libimobiledevice usbmuxd libirecovery sshpass p7zip libusb openssl zlib json-c libplist" >&2
+    echo "          # For fsck.hfsplus (AUR): yay -S hfsprogs   (or: paru -S hfsprogs)" >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    echo "        Install Fedora/RHEL packages:" >&2
+    echo "          sudo dnf install -y curl tar unzip binutils python3 clang lld llvm zstd libimobiledevice-utils usbmuxd libirecovery-utils sshpass p7zip p7zip-plugins libusb1-devel openssl-devel zlib-devel json-c libplist hfsplus-tools" >&2
+  else
+    echo "        Install required Linux packages (clang, lld, llvm, zstd, libimobiledevice, usbmuxd, libirecovery, sshpass, 7z/p7zip, hfsprogs, libusb, openssl-dev, zlib-dev, python3-venv)." >&2
+  fi
+}
+
+_has_linux_pongo_udev() {
+  local d f
+  for d in /etc/udev/rules.d /lib/udev/rules.d /usr/lib/udev/rules.d; do
+    [[ -d "$d" ]] || continue
+    for f in "$d"/*.rules; do
+      [[ -f "$f" ]] || continue
+      if grep -q '4141' "$f" 2>/dev/null; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+_ensure_linux_udev_rules() {
+  [[ "$HOST_OS" == "Linux" ]] || return 0
+  [[ -d /etc/udev/rules.d ]] || return 0
+  _has_linux_pongo_udev && return 0
+
+  if [[ "${YIGITZRA1N_NO_AUTO_INSTALL:-0}" == "1" ]]; then
+    echo "[WARN] Linux USB udev rules (05ac:4141) not installed; non-root DFU/PongoOS access may require sudo." >&2
+    return 0
+  fi
+
+  local elev=()
+  if [[ "$(id -u)" -eq 0 ]]; then
+    elev=()
+  elif [[ "${YIGITZRA1N_FROM_GUI:-0}" == "1" ]]; then
+    if sudo -n true >/dev/null 2>&1; then
+      elev=(sudo -n)
+    elif [[ -n "${SUDO_ASKPASS:-}" ]] && command -v sudo >/dev/null 2>&1; then
+      elev=(sudo)
+    elif command -v pkexec >/dev/null 2>&1; then
+      elev=(pkexec)
+    else
+      echo "[WARN] Linux USB udev rules (05ac:4141) not installed; run with sudo or add /etc/udev/rules.d/99-yigitzra1n.rules." >&2
+      return 0
+    fi
+  else
+    if sudo -n true >/dev/null 2>&1; then
+      elev=(sudo)
+    elif command -v sudo >/dev/null 2>&1 && [[ -t 0 ]]; then
+      local ans=""
+      read -r -p "[?] Install Linux USB udev rules (/etc/udev/rules.d/99-yigitzra1n.rules) for non-root DFU/PongoOS access? [Y/n]: " ans || true
+      case "${ans:-Y}" in
+        [Nn]*)
+          echo "[WARN] Skipped udev rules; DFU/PongoOS USB operations may require sudo." >&2
+          return 0
+          ;;
+      esac
+      elev=(sudo)
+    else
+      echo "[WARN] Linux USB udev rules (05ac:4141) not installed; non-root DFU/PongoOS access may require sudo." >&2
+      return 0
+    fi
+  fi
+
+  local udev_script='
+set -e
+cat > /etc/udev/rules.d/99-yigitzra1n.rules <<'"'"'YIGITZ_UDEV'"'"'
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1227", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1281", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="4141", MODE="0666", TAG+="uaccess"
+YIGITZ_UDEV
+chmod 644 /etc/udev/rules.d/99-yigitzra1n.rules || true
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger >/dev/null 2>&1 || true
+fi
+'
+  echo "[*] Installing Linux USB udev rules (/etc/udev/rules.d/99-yigitzra1n.rules)..."
+  local rc=0
+  if (( ${#elev[@]} > 0 )); then
+    "${elev[@]}" sh -c "$udev_script" || rc=$?
+  else
+    sh -c "$udev_script" || rc=$?
+  fi
+  if (( rc == 0 )) && _has_linux_pongo_udev; then
+    echo "[+] Linux USB udev rules installed (/etc/udev/rules.d/99-yigitzra1n.rules)."
+  else
+    echo "[WARN] Could not install udev rules automatically; DFU/PongoOS USB access may require sudo." >&2
+  fi
+  return 0
+}
+
+_auto_install_linux_deps() {
+  [[ "${YIGITZRA1N_NO_AUTO_INSTALL:-0}" == "1" ]] && return 1
+
+  local pm=""
+  if command -v apt-get >/dev/null 2>&1; then
+    pm="apt"
+  elif command -v pacman >/dev/null 2>&1; then
+    pm="pacman"
+  elif command -v dnf >/dev/null 2>&1; then
+    pm="dnf"
+  else
+    return 1
+  fi
+
+  local elev=()
+  if [[ "$(id -u)" -eq 0 ]]; then
+    elev=()
+  elif [[ "${YIGITZRA1N_FROM_GUI:-0}" == "1" ]]; then
+    if sudo -n true >/dev/null 2>&1; then
+      elev=(sudo -n)
+    elif [[ -n "${SUDO_ASKPASS:-}" ]] && command -v sudo >/dev/null 2>&1; then
+      elev=(sudo)
+    elif command -v pkexec >/dev/null 2>&1; then
+      elev=(pkexec)
+    else
+      return 1
+    fi
+  else
+    if sudo -n true >/dev/null 2>&1; then
+      elev=(sudo)
+    elif command -v sudo >/dev/null 2>&1 && [[ -t 0 ]]; then
+      echo "[!] Missing Linux dependencies: ${LINUX_MISSING[*]}"
+      local ans=""
+      read -r -p "[?] Install missing Linux packages automatically via ${pm}? [Y/n]: " ans || true
+      case "${ans:-Y}" in
+        [Nn]*) return 1 ;;
+      esac
+      elev=(sudo)
+    else
+      return 1
+    fi
+  fi
+
+  echo "[*] Installing missing Linux dependencies automatically (${pm})..."
+  local rc=0
+  local install_script=""
+  if [[ "$pm" == "apt" ]]; then
+    install_script='
+set -e
+apt-get update
+pkgs="curl tar unzip binutils python3 python3-venv clang lld llvm zstd libimobiledevice-utils libusbmuxd-tools usbmuxd libirecovery-1.0-dev sshpass hfsprogs libusb-1.0-0-dev libssl-dev zlib1g-dev"
+has_pkg() {
+  cand="$(apt-cache policy "$1" 2>/dev/null | awk "/Candidate:/ {print \$2; exit}")"
+  [ -n "$cand" ] && [ "$cand" != "(none)" ]
+}
+if has_pkg irecovery; then pkgs="$pkgs irecovery"
+elif has_pkg libirecovery-1.0-tools; then pkgs="$pkgs libirecovery-1.0-tools"; fi
+if has_pkg 7zip; then pkgs="$pkgs 7zip"
+elif has_pkg p7zip-full; then pkgs="$pkgs p7zip-full"; fi
+if has_pkg libjson-c5; then pkgs="$pkgs libjson-c5"
+elif has_pkg libjson-c4; then pkgs="$pkgs libjson-c4"; fi
+if has_pkg libplist-2.0-4; then pkgs="$pkgs libplist-2.0-4"
+elif has_pkg libplist3; then pkgs="$pkgs libplist3"; fi
+if has_pkg zenity; then pkgs="$pkgs zenity"; fi
+if has_pkg libwebkit2gtk-4.1-0; then pkgs="$pkgs libwebkit2gtk-4.1-0"; fi
+DEBIAN_FRONTEND=noninteractive apt-get install -y $pkgs
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl start usbmuxd >/dev/null 2>&1 || true
+fi
+'
+  elif [[ "$pm" == "dnf" ]]; then
+    install_script='
+set -e
+dnf install -y curl tar unzip binutils python3 clang lld llvm zstd libimobiledevice-utils usbmuxd libirecovery-utils sshpass p7zip p7zip-plugins libusb1-devel openssl-devel zlib-devel json-c libplist
+dnf install -y hfsplus-tools >/dev/null 2>&1 || true
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl start usbmuxd >/dev/null 2>&1 || true
+fi
+'
+  elif [[ "$pm" == "pacman" ]]; then
+    install_script='
+set -e
+pacman -Sy --needed --noconfirm curl tar unzip binutils python clang lld llvm zstd libimobiledevice usbmuxd libirecovery sshpass p7zip libusb openssl zlib json-c libplist
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl start usbmuxd >/dev/null 2>&1 || true
+fi
+'
+  fi
+
+  if [[ -d /etc/udev/rules.d ]] && ! _has_linux_pongo_udev; then
+    install_script="${install_script}"'
+cat > /etc/udev/rules.d/99-yigitzra1n.rules <<'"'"'YIGITZ_UDEV'"'"'
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1227", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1281", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="4141", MODE="0666", TAG+="uaccess"
+YIGITZ_UDEV
+chmod 644 /etc/udev/rules.d/99-yigitzra1n.rules || true
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger >/dev/null 2>&1 || true
+fi
+'
+  fi
+
+  if (( ${#elev[@]} > 0 )); then
+    "${elev[@]}" sh -c "$install_script" || rc=$?
+  else
+    sh -c "$install_script" || rc=$?
+  fi
+
+  if [[ "$pm" == "pacman" ]] && (( rc == 0 )) && ! command -v fsck.hfsplus >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
+    if command -v yay >/dev/null 2>&1; then
+      echo "[*] Installing hfsprogs (fsck.hfsplus) from AUR via yay..."
+      yay -S --needed --noconfirm hfsprogs || true
+    elif command -v paru >/dev/null 2>&1; then
+      echo "[*] Installing hfsprogs (fsck.hfsplus) from AUR via paru..."
+      paru -S --needed --noconfirm hfsprogs || true
+    fi
+  fi
+
+  _refresh_linux_path
+  return "$rc"
+}
+
+check_linux_cli_tools() {
+  local LINUX_MISSING=()
+  _collect_linux_missing
+
+  if (( ${#LINUX_MISSING[@]} > 0 )); then
+    if _auto_install_linux_deps; then
+      _collect_linux_missing
+      if (( ${#LINUX_MISSING[@]} == 0 )); then
+        echo "[+] All Linux dependencies installed and verified."
+        _ensure_linux_udev_rules
+        return 0
+      fi
+    else
+      _collect_linux_missing
+    fi
+  fi
+
+  if (( ${#LINUX_MISSING[@]} > 0 )); then
+    echo "[ERROR] Missing Linux dependencies: ${LINUX_MISSING[*]}" >&2
+    _print_linux_manual_install_hint
     if declare -F telemetry_send >/dev/null 2>&1; then
-      telemetry_send "install_fail" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-ENV_CHECK}" "00_check_env.sh" "$LINENO" 1 "missing_linux_tools" "Missing Linux tools: ${missing[*]}"
+      telemetry_send "install_fail" "${TELEMETRY_CMD:-${CMD:-unknown}}" "${TELEMETRY_STEP:-ENV_CHECK}" "00_check_env.sh" "$LINENO" 1 "missing_linux_tools" "Missing Linux tools: ${LINUX_MISSING[*]}"
       telemetry_mark_reported
     fi
     exit 1
   fi
+
+  _ensure_linux_udev_rules
 }
 
 check_cli_tools() {
@@ -174,6 +460,47 @@ check_cli_tools() {
   if (( ${#brew_missing[@]} > 0 )); then
     local brew_bin=""
     brew_bin="$(find_brew_bin || true)"
+
+    if [[ -z "$brew_bin" ]]; then
+      if [[ "${YIGITZRA1N_NO_AUTO_INSTALL:-0}" != "1" && "$(id -u)" -ne 0 ]]; then
+        local try_brew_install=0
+        if [[ "${YIGITZRA1N_FROM_GUI:-0}" == "1" ]]; then
+          echo "[!] Missing tools: ${brew_missing[*]}"
+          echo "[*] Homebrew is not installed — installing Homebrew automatically..."
+          try_brew_install=1
+        elif [[ -t 0 ]]; then
+          echo "[!] Missing tools: ${brew_missing[*]}"
+          echo "[!] Homebrew is not installed on this Mac."
+          local brew_ans=""
+          read -r -p "[?] Install Homebrew automatically now? [Y/n]: " brew_ans || true
+          case "${brew_ans:-Y}" in
+            [Nn]*) try_brew_install=0 ;;
+            *) try_brew_install=1 ;;
+          esac
+        fi
+
+        if (( try_brew_install == 1 )); then
+          if [[ "${YIGITZRA1N_FROM_GUI:-0}" == "1" ]]; then
+            if sudo -v; then
+              NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || true
+            fi
+          else
+            /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || true
+          fi
+          for _p in /opt/homebrew/bin /usr/local/bin; do
+            if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then
+              export PATH="$_p:$PATH"
+            fi
+          done
+          unset _p
+          hash -r 2>/dev/null || true
+          brew_bin="$(find_brew_bin || true)"
+          if [[ -n "$brew_bin" ]]; then
+            echo "[+] Homebrew installed ($brew_bin)."
+          fi
+        fi
+      fi
+    fi
 
     if [[ -z "$brew_bin" ]]; then
       echo "[!] Missing tools: ${brew_missing[*]}" >&2
@@ -258,7 +585,7 @@ ensure_python_venv() {
   fi
   if ! "$VENV_DIR/bin/python3" -c "import pyimg4, capstone, remotezip" >/dev/null 2>&1; then
     echo "[*] Installing required Python packages (pyimg4, capstone, remotezip)..."
-    "$VENV_DIR/bin/python3" -m pip install --quiet --upgrade pip
+    "$VENV_DIR/bin/python3" -m pip install --quiet --upgrade pip || true
     "$VENV_DIR/bin/python3" -m pip install --quiet pyimg4 capstone remotezip
   fi
 }
@@ -358,9 +685,7 @@ check_device_cpid() {
   elif [[ "$cpid" == "0x8000" ]]; then
     export YIGITZRA1N_DEVICE_SOC="samsung_0x8000"
     export YIGITZRA1N_S8000_CONFIRMED=1
-    echo "[WARN] Samsung A9 chip detected (CPID 0x8000 / N71AP, BDID ${bdid:-0x04})." >&2
-    echo "       Samsung A9 support is still EXPERIMENTAL (primary verified target: TSMC s8003); issues or instability may occur." >&2
-    echo "       Continuing automatically..." >&2
+    echo "[+] Confirmed Samsung A9 (iPhone 6s N71AP / s8000, BDID ${bdid:-0x04})."
     return 0
   else
     if [[ "$force" == "1" ]]; then
@@ -449,8 +774,7 @@ PY
     fi
     exit 1
   elif [[ "$hw" == "N71AP" || "$hw" == "n71ap" ]]; then
-    echo "[WARN] Connected iPhone 6s uses a Samsung A9 chip (N71AP / CPID 0x8000)." >&2
-    echo "       Samsung A9 support is still EXPERIMENTAL — issues or instability may occur. Continuing automatically." >&2
+    echo "[+] Confirmed Samsung A9 iPhone 6s (N71AP / CPID 0x8000)."
   fi
 }
 

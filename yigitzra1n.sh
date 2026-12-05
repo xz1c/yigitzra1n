@@ -248,8 +248,15 @@ ensure_desktop_gui_installed() {
     local icon_dir="$HOME/.local/share/icons/hicolor/256x256/apps"
     local apps_dir="$HOME/.local/share/applications"
     local desktop_file="$apps_dir/yigitzra1n.desktop"
+    local icon_path="$icon_dir/yigitzra1n.png"
+    local icon_val="yigitzra1n"
     mkdir -p "$icon_dir" "$apps_dir" 2>/dev/null || true
-    [[ -f "$share_dir/gui/ui/icon.png" ]] && cp -f "$share_dir/gui/ui/icon.png" "$icon_dir/yigitzra1n.png" 2>/dev/null || true
+    if [[ -f "$share_dir/gui/ui/icon.png" ]]; then
+      cp -f "$share_dir/gui/ui/icon.png" "$icon_path" 2>/dev/null || true
+    elif [[ -f "$ROOT_DIR/gui/ui/icon.png" ]]; then
+      cp -f "$ROOT_DIR/gui/ui/icon.png" "$icon_path" 2>/dev/null || true
+    fi
+    [[ -f "$icon_path" ]] && icon_val="$icon_path"
 
     local had_desktop=0
     [[ -f "$desktop_file" ]] && had_desktop=1
@@ -259,12 +266,14 @@ Type=Application
 Name=yigitzra1n
 Comment=iOS 16.7.16 (20H392) for iPhone 6s
 Exec="$dst_bin"
-Icon=yigitzra1n
+Icon=$icon_val
 Terminal=false
-Categories=Utility;Development;
+StartupWMClass=yigitzra1n-gui
+Categories=Utility;System;Development;
 EOF
     chmod 755 "$desktop_file" 2>/dev/null || true
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
     if [[ "$had_desktop" -eq 0 && "${YIGITZRA1N_QUIET_INSTALL:-0}" != "1" ]]; then
       echo "[+] Desktop app installed: $desktop_file"
     fi

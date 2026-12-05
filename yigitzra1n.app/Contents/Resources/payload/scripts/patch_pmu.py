@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,11 +32,41 @@ PHOTOS_POSTER_BID = "com.apple.PhotosUIPrivate.PhotosPosterProvider"
 
 PATCH_VERSIONS: dict[str, str] = {
     "pmu_kernel_dt": "2.3.1",
-    "thermal_relief": "1.0",
+    "thermal_relief": "2.0",
     "sshd_launcher": "7.1",
     "sileo_dpkg_krw0": "1.0",
     "photos_poster_fix": "1.0",
+    "adhoc_sign_fix": "1.0",
+    "sn2400_charger": "10.0",
 }
+
+ADHOC_SIGN_TARGETS: tuple[tuple[str, str], ...] = (
+    ("/Applications/Camera.app/Camera", "com.apple.camera"),
+    ("/Applications/Preferences.app/Preferences", "com.apple.Preferences"),
+    ("/usr/libexec/tipsd", "com.apple.tipsd"),
+    ("/System/Library/PrivateFrameworks/PridePoster.framework/PlugIns/PridePosterExtension.appex/PridePosterExtension", "com.apple.PridePoster.PridePosterExtension"),
+    ("/System/Library/CoreServices/AegirProxyApp.app/PlugIns/AegirPoster.appex/AegirPoster", "com.apple.NanoUniverse.AegirProxyApp.AegirPoster"),
+    ("/System/Library/PrivateFrameworks/WatchFacesWallpaperSupport.framework/PlugIns/ExtragalacticPoster.appex/ExtragalacticPoster", "com.apple.WatchFacesWallpaperSupport.ExtragalacticPoster"),
+    ("/System/Library/PrivateFrameworks/WatchFacesWallpaperSupport.framework/WatchFacesWallpaperSupport", "com.apple.WatchFacesWallpaperSupport"),
+    ("/var/staged_system_apps/MobileNotes.app/MobileNotes", "com.apple.mobilenotes"),
+    ("/Applications/MobileNotes.app/MobileNotes", "com.apple.mobilenotes"),
+    ("/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd", "com.apple.corespeechd"),
+    ("/System/Library/PrivateFrameworks/PhotosUIPrivate.framework/PlugIns/PhotosPosterProvider.appex/PhotosPosterProvider", "com.apple.PhotosUIPrivate.PhotosPosterProvider"),
+    ("/System/Library/CoreServices/SpringBoard.app/SpringBoard", "com.apple.springboard"),
+    ("/usr/libexec/backboardd", "com.apple.backboardd"),
+    ("/usr/libexec/locationd", "com.apple.locationd"),
+    ("/usr/libexec/watchdogd", "com.apple.watchdogd"),
+    ("/usr/lib/libn71m_avgestalt.dylib", "libn71m_avgestalt.dylib"),
+    ("/usr/lib/libn71m_tipsmodel.dylib", "libn71m_tipsmodel.dylib"),
+    ("/usr/lib/libn71m_pridefix.dylib", "libn71m_pridefix.dylib"),
+    ("/usr/lib/libn71m_sirifix.dylib", "libn71m_sirifix.dylib"),
+    ("/usr/lib/libn71m_notesfix.dylib", "libn71m_notesfix.dylib"),
+    ("/usr/lib/libn71m_photosposterfix.dylib", "libn71m_photosposterfix.dylib"),
+    ("/usr/lib/libyigitzra1n_sb.dylib", "libyigitzra1n_sb.dylib"),
+    ("/usr/local/libexec/sn2400_charger_daemon", "sn2400_charger_daemon"),
+    ("/usr/local/libexec/ios16_sshd_launcher", "ios16_sshd_launcher"),
+    ("/usr/libexec/sleepd_stub", "sleepd_stub"),
+)
 
 def _require_pyimg4():
     import pyimg4
@@ -386,6 +417,23 @@ def deploy_sshd_launcher_ssh(host: str, pw: str, opts: list[str], launcher_path:
     )
     return r.returncode == 0
 
+def deploy_sn2400_charger_ssh(host: str, pw: str, opts: list[str], charger_path: Path) -> bool:
+    if not charger_path.is_file():
+        return False
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true; mkdir -p /usr/local/libexec", timeout=20)
+    scp_put(host, pw, opts, charger_path, "/usr/local/libexec/sn2400_charger_daemon.new")
+    r = ssh_run(
+        host,
+        pw,
+        opts,
+        "chmod 755 /usr/local/libexec/sn2400_charger_daemon.new && "
+        "chown 0:0 /usr/local/libexec/sn2400_charger_daemon.new && "
+        "mv -f /usr/local/libexec/sn2400_charger_daemon.new /usr/local/libexec/sn2400_charger_daemon && "
+        "killall -9 sn2400_charger_daemon 2>/dev/null || true",
+        timeout=25,
+    )
+    return r.returncode == 0
+
 def _has_installed_pkg_or_provide(status_text: str, pkg_name: str, provide_name: str) -> bool:
     for blk in status_text.split("\n\n"):
         if not blk.strip():
@@ -588,7 +636,7 @@ def _sign_injected_macho(root_dir: Path, orig_bin: Path, patched_bin: Path, bund
             shutil.which("ldid") or "ldid",
         )
         ent_r = subprocess.run([ldid_bin, "-e", str(orig_bin)], capture_output=True)
-        cs_cmd = [ldid_bin, f"-I{bundle_id}"]
+        cs_cmd = [ldid_bin, "-Cadhoc", f"-I{bundle_id}"]
         if ent_r.returncode == 0 and b"<plist" in ent_r.stdout:
             ent_file.write_bytes(ent_r.stdout)
             cs_cmd.append(f"-S{ent_file}")
@@ -596,6 +644,122 @@ def _sign_injected_macho(root_dir: Path, orig_bin: Path, patched_bin: Path, bund
             cs_cmd.append("-S")
         cs_cmd.extend(["-Hsha256", str(patched_bin)])
         subprocess.run(cs_cmd, check=True)
+
+
+def _parse_macho_cs_info(data: bytes) -> tuple[int | None, str, bytes] | None:
+    if len(data) < 32 or struct.unpack_from("<I", data, 0)[0] != 0xFEEDFACF:
+        return None
+    ncmds = struct.unpack_from("<I", data, 16)[0]
+    off = 32
+    cs_off = cs_sz = 0
+    for _ in range(ncmds):
+        if off + 8 > len(data):
+            return None
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmdsize < 8:
+            return None
+        if cmd == 0x1D:
+            cs_off, cs_sz = struct.unpack_from("<II", data, off + 8)
+            break
+        off += cmdsize
+    if not cs_off or cs_off + 12 > len(data):
+        return None
+    sb_magic, _sb_len, count = struct.unpack_from(">III", data, cs_off)
+    if sb_magic != 0xFADE0CC0:
+        return None
+    flags: int | None = None
+    ident = ""
+    ent_xml = b""
+    for i in range(count):
+        ioff = cs_off + 12 + i * 8
+        if ioff + 8 > len(data):
+            break
+        stype, soff = struct.unpack_from(">II", data, ioff)
+        boff = cs_off + soff
+        if boff + 8 > len(data):
+            continue
+        bmagic, blen = struct.unpack_from(">II", data, boff)
+        if stype == 0 and boff + 24 <= len(data):
+            flags = struct.unpack_from(">I", data, boff + 12)[0]
+            ident_off = struct.unpack_from(">I", data, boff + 20)[0]
+            if ident_off and boff + ident_off < len(data):
+                z = data.find(b"\x00", boff + ident_off)
+                if z > boff + ident_off:
+                    ident = data[boff + ident_off : z].decode("utf-8", "ignore")
+        elif stype == 5 and bmagic == 0xFADE7171 and boff + blen <= len(data):
+            ent_xml = data[boff + 8 : boff + blen]
+    return flags, ident, ent_xml
+
+
+def _sign_adhoc_file(root_dir: Path, target_bin: Path, bundle_id: str, ent_xml: bytes, td: Path) -> None:
+    ent_file = td / f"{target_bin.name}.ent.plist"
+    if ent_xml:
+        ent_file.write_bytes(ent_xml)
+    if os.uname().sysname == "Darwin":
+        cs_cmd = ["codesign", "-f", "-s", "-", "-i", bundle_id]
+        if ent_xml:
+            cs_cmd += ["--entitlements", str(ent_file)]
+        cs_cmd.append(str(target_bin))
+        subprocess.run(cs_cmd, check=True, capture_output=True)
+    else:
+        arch_dir = root_dir / f"tools/host_bin/linux-{os.uname().machine}"
+        ldid_bin = next(
+            (str(c) for c in (arch_dir / "ldid", root_dir / "tools/host_bin/linux-x86_64/ldid") if c.is_file()),
+            shutil.which("ldid") or "ldid",
+        )
+        cs_cmd = [ldid_bin, "-Cadhoc", f"-I{bundle_id}"]
+        cs_cmd.append(f"-S{ent_file}" if ent_xml else "-S")
+        cs_cmd.extend(["-Hsha256", str(target_bin)])
+        subprocess.run(cs_cmd, check=True, capture_output=True)
+
+
+def apply_adhoc_sign_fix_ssh(host: str, pw: str, opts: list[str], root_dir: Path) -> str:
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true", timeout=20)
+    fixed = 0
+    checked = 0
+    with tempfile.TemporaryDirectory(prefix="yg_adhoc_") as td_s:
+        td = Path(td_s)
+        for rpath, default_bid in ADHOC_SIGN_TARGETS:
+            r_chk = ssh_run(host, pw, opts, f'[ -f "{rpath}" ]', timeout=15)
+            if r_chk.returncode != 0:
+                continue
+            lf = td / f"{checked}_{Path(rpath).name}"
+            scp_get(host, pw, opts, rpath, lf)
+            checked += 1
+            info = _parse_macho_cs_info(lf.read_bytes())
+            if info is None:
+                continue
+            flags, ident, ent_xml = info
+            if flags is not None and (flags & 0x2) != 0:
+                continue
+            bid = ident or default_bid
+            _sign_adhoc_file(root_dir, lf, bid, ent_xml, td)
+            scp_put(host, pw, opts, lf, f"{rpath}.new")
+            r_mv = ssh_run(
+                host,
+                pw,
+                opts,
+                f'chmod 755 "{rpath}.new" && chown 0:0 "{rpath}.new" && mv -f "{rpath}.new" "{rpath}"',
+                timeout=20,
+            )
+            if r_mv.returncode != 0:
+                raise RuntimeError(f"Failed replacing {rpath}: {r_mv.stderr.strip()}")
+            fixed += 1
+
+    if fixed > 0:
+        ssh_run(
+            host,
+            pw,
+            opts,
+            "rm -f /private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/com.apple.LaunchServices-*.csstore "
+            "/var/mobile/Containers/Data/Application/*/Library/Application\\ Support/PRBPosterExtensionDataStore/59/GalleryCache/*.plist 2>/dev/null || true; "
+            "killall -9 lsd pkd PosterBoard 2>/dev/null || true; "
+            "sync; sleep 2; "
+            "sbreload 2>/dev/null || killall -9 SpringBoard 2>/dev/null || true",
+            timeout=45,
+        )
+        return f"Re-signed {fixed}/{checked} binary(s) with CS_ADHOC & rebuilt LaunchServices/PosterBoard cache"
+    return f"All {checked} checked system binaries already have CS_ADHOC (no changes needed)"
 
 def is_photos_poster_fix_installed_ssh(host: str, pw: str, opts: list[str]) -> bool:
     r = ssh_run(
@@ -711,6 +875,7 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
     backup_root = root_dir / "build/backups"
     launcher_path = Path(args.launcher) if args.launcher else (root_dir / "build/bin/ios16_sshd_launcher")
     photos_dylib_path = Path(args.photos_dylib) if args.photos_dylib else (root_dir / "build/bin/libn71m_photosposterfix.dylib")
+    charger_path = Path(args.charger_daemon) if args.charger_daemon else (root_dir / "build/bin/sn2400_charger_daemon")
 
     if args.restore:
         print("[1/2] Connecting to booted iOS 16 device over USB SSH...")
@@ -889,12 +1054,13 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
             skipped_names.append("pmu_kernel_dt")
 
         if plan["thermal_relief"][0]:
-            if apply_thermal_relief_ssh(host, pw, opts):
-                print(f"  [+] thermal_relief v{PATCH_VERSIONS['thermal_relief']}: applied ThermalMonitor throttling relief (backups in /usr/local/share/backups/)")
+            if restore_thermal_ssh(host, pw, opts):
+                print(f"  [+] thermal_relief v{PATCH_VERSIONS['thermal_relief']}: restored stock ThermalMonitor defaults (can be toggled in yigitzra1n.app)")
                 applied_names.append("thermal_relief")
                 record_patch("thermal_relief")
             else:
-                print("  [!] thermal_relief: ThermalMonitor plist not found on device (skipped)")
+                print("  [=] thermal_relief: stock ThermalMonitor already active (no backup override needed)")
+                record_patch("thermal_relief")
         else:
             skipped_names.append("thermal_relief")
 
@@ -925,6 +1091,24 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
             record_patch("photos_poster_fix")
         else:
             skipped_names.append("photos_poster_fix")
+
+        if plan["adhoc_sign_fix"][0]:
+            a_msg = apply_adhoc_sign_fix_ssh(host, pw, opts, root_dir)
+            print(f"  [+] adhoc_sign_fix v{PATCH_VERSIONS['adhoc_sign_fix']}: {a_msg}")
+            applied_names.append("adhoc_sign_fix")
+            record_patch("adhoc_sign_fix")
+        else:
+            skipped_names.append("adhoc_sign_fix")
+
+        if plan["sn2400_charger"][0]:
+            if deploy_sn2400_charger_ssh(host, pw, opts, charger_path):
+                print(f"  [+] sn2400_charger v{PATCH_VERSIONS['sn2400_charger']}: updated /usr/local/libexec/sn2400_charger_daemon (thermal-aware + low-wakeup)")
+                applied_names.append("sn2400_charger")
+                record_patch("sn2400_charger")
+            else:
+                print(f"  [!] sn2400_charger: local binary missing or deploy failed ({charger_path})")
+        else:
+            skipped_names.append("sn2400_charger")
 
         if manifest_dirty:
             write_patch_manifest_ssh(host, pw, opts, manifest, root_dir)
@@ -957,6 +1141,7 @@ def main() -> None:
     ap.add_argument("--dt-n71ap", default="")
     ap.add_argument("--launcher", default="")
     ap.add_argument("--photos-dylib", default="")
+    ap.add_argument("--charger-daemon", default="")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--restore", action="store_true")

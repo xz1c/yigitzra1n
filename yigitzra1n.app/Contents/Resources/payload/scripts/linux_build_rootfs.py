@@ -171,7 +171,7 @@ class ApfsImage:
 
 
 def sign_with_ldid(ldid_bin: str, target: Path, bundle_id: str, ent_path: Path | None) -> None:
-    cmd = [ldid_bin, f"-I{bundle_id}"]
+    cmd = [ldid_bin, "-Cadhoc", f"-I{bundle_id}"]
     cmd.append(f"-S{ent_path}" if ent_path is not None else "-S")
     cmd.extend(["-Hsha256", str(target)])
     subprocess.run(cmd, check=True, capture_output=True)
@@ -474,10 +474,9 @@ def main() -> int:
         tm_p = stage_r16 / f"System/Library/ThermalMonitor/{tm_board}-Info.plist"
         if tm_p.is_file():
             tm_bak = stage_r16 / f"usr/local/share/backups/{tm_board}-Info.plist.orig"
-            subprocess.run([args.venv_py, str(root_dir / "scripts/patch_thermal_plist.py"), str(tm_p), "--backup", str(tm_bak)], check=True)
+            shutil.copy2(tm_p, tm_bak)
             os.chmod(tm_p, 0o644)
-            if tm_bak.is_file():
-                os.chmod(tm_bak, 0o644)
+            os.chmod(tm_bak, 0o644)
 
     (stage_r16 / "usr/local/share/yigitzra1n").mkdir(parents=True, exist_ok=True)
     cam_ready = stage_r16 / "usr/local/share/yigitzra1n/.cam_v1_ready"

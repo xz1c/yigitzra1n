@@ -183,6 +183,91 @@ _print_linux_manual_install_hint() {
   fi
 }
 
+_has_linux_pongo_udev() {
+  local d f
+  for d in /etc/udev/rules.d /lib/udev/rules.d /usr/lib/udev/rules.d; do
+    [[ -d "$d" ]] || continue
+    for f in "$d"/*.rules; do
+      [[ -f "$f" ]] || continue
+      if grep -q '4141' "$f" 2>/dev/null; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+_ensure_linux_udev_rules() {
+  [[ "$HOST_OS" == "Linux" ]] || return 0
+  [[ -d /etc/udev/rules.d ]] || return 0
+  _has_linux_pongo_udev && return 0
+
+  if [[ "${YIGITZRA1N_NO_AUTO_INSTALL:-0}" == "1" ]]; then
+    echo "[WARN] Linux USB udev rules (05ac:4141) not installed; non-root DFU/PongoOS access may require sudo." >&2
+    return 0
+  fi
+
+  local elev=()
+  if [[ "$(id -u)" -eq 0 ]]; then
+    elev=()
+  elif [[ "${YIGITZRA1N_FROM_GUI:-0}" == "1" ]]; then
+    if sudo -n true >/dev/null 2>&1; then
+      elev=(sudo -n)
+    elif [[ -n "${SUDO_ASKPASS:-}" ]] && command -v sudo >/dev/null 2>&1; then
+      elev=(sudo)
+    elif command -v pkexec >/dev/null 2>&1; then
+      elev=(pkexec)
+    else
+      echo "[WARN] Linux USB udev rules (05ac:4141) not installed; run with sudo or add /etc/udev/rules.d/99-yigitzra1n.rules." >&2
+      return 0
+    fi
+  else
+    if sudo -n true >/dev/null 2>&1; then
+      elev=(sudo)
+    elif command -v sudo >/dev/null 2>&1 && [[ -t 0 ]]; then
+      local ans=""
+      read -r -p "[?] Install Linux USB udev rules (/etc/udev/rules.d/99-yigitzra1n.rules) for non-root DFU/PongoOS access? [Y/n]: " ans || true
+      case "${ans:-Y}" in
+        [Nn]*)
+          echo "[WARN] Skipped udev rules; DFU/PongoOS USB operations may require sudo." >&2
+          return 0
+          ;;
+      esac
+      elev=(sudo)
+    else
+      echo "[WARN] Linux USB udev rules (05ac:4141) not installed; non-root DFU/PongoOS access may require sudo." >&2
+      return 0
+    fi
+  fi
+
+  local udev_script='
+set -e
+cat > /etc/udev/rules.d/99-yigitzra1n.rules <<'"'"'YIGITZ_UDEV'"'"'
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1227", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1281", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="4141", MODE="0666", TAG+="uaccess"
+YIGITZ_UDEV
+chmod 644 /etc/udev/rules.d/99-yigitzra1n.rules || true
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger >/dev/null 2>&1 || true
+fi
+'
+  echo "[*] Installing Linux USB udev rules (/etc/udev/rules.d/99-yigitzra1n.rules)..."
+  local rc=0
+  if (( ${#elev[@]} > 0 )); then
+    "${elev[@]}" sh -c "$udev_script" || rc=$?
+  else
+    sh -c "$udev_script" || rc=$?
+  fi
+  if (( rc == 0 )) && _has_linux_pongo_udev; then
+    echo "[+] Linux USB udev rules installed (/etc/udev/rules.d/99-yigitzra1n.rules)."
+  else
+    echo "[WARN] Could not install udev rules automatically; DFU/PongoOS USB access may require sudo." >&2
+  fi
+  return 0
+}
+
 _auto_install_linux_deps() {
   [[ "${YIGITZRA1N_NO_AUTO_INSTALL:-0}" == "1" ]] && return 1
 
@@ -203,6 +288,8 @@ _auto_install_linux_deps() {
   elif [[ "${YIGITZRA1N_FROM_GUI:-0}" == "1" ]]; then
     if sudo -n true >/dev/null 2>&1; then
       elev=(sudo -n)
+    elif [[ -n "${SUDO_ASKPASS:-}" ]] && command -v sudo >/dev/null 2>&1; then
+      elev=(sudo)
     elif command -v pkexec >/dev/null 2>&1; then
       elev=(pkexec)
     else
@@ -270,6 +357,21 @@ fi
 '
   fi
 
+  if [[ -d /etc/udev/rules.d ]] && ! _has_linux_pongo_udev; then
+    install_script="${install_script}"'
+cat > /etc/udev/rules.d/99-yigitzra1n.rules <<'"'"'YIGITZ_UDEV'"'"'
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1227", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1281", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="4141", MODE="0666", TAG+="uaccess"
+YIGITZ_UDEV
+chmod 644 /etc/udev/rules.d/99-yigitzra1n.rules || true
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger >/dev/null 2>&1 || true
+fi
+'
+  fi
+
   if (( ${#elev[@]} > 0 )); then
     "${elev[@]}" sh -c "$install_script" || rc=$?
   else
@@ -299,6 +401,7 @@ check_linux_cli_tools() {
       _collect_linux_missing
       if (( ${#LINUX_MISSING[@]} == 0 )); then
         echo "[+] All Linux dependencies installed and verified."
+        _ensure_linux_udev_rules
         return 0
       fi
     else
@@ -315,6 +418,8 @@ check_linux_cli_tools() {
     fi
     exit 1
   fi
+
+  _ensure_linux_udev_rules
 }
 
 check_cli_tools() {
@@ -355,6 +460,47 @@ check_cli_tools() {
   if (( ${#brew_missing[@]} > 0 )); then
     local brew_bin=""
     brew_bin="$(find_brew_bin || true)"
+
+    if [[ -z "$brew_bin" ]]; then
+      if [[ "${YIGITZRA1N_NO_AUTO_INSTALL:-0}" != "1" && "$(id -u)" -ne 0 ]]; then
+        local try_brew_install=0
+        if [[ "${YIGITZRA1N_FROM_GUI:-0}" == "1" ]]; then
+          echo "[!] Missing tools: ${brew_missing[*]}"
+          echo "[*] Homebrew is not installed — installing Homebrew automatically..."
+          try_brew_install=1
+        elif [[ -t 0 ]]; then
+          echo "[!] Missing tools: ${brew_missing[*]}"
+          echo "[!] Homebrew is not installed on this Mac."
+          local brew_ans=""
+          read -r -p "[?] Install Homebrew automatically now? [Y/n]: " brew_ans || true
+          case "${brew_ans:-Y}" in
+            [Nn]*) try_brew_install=0 ;;
+            *) try_brew_install=1 ;;
+          esac
+        fi
+
+        if (( try_brew_install == 1 )); then
+          if [[ "${YIGITZRA1N_FROM_GUI:-0}" == "1" ]]; then
+            if sudo -v; then
+              NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || true
+            fi
+          else
+            /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || true
+          fi
+          for _p in /opt/homebrew/bin /usr/local/bin; do
+            if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then
+              export PATH="$_p:$PATH"
+            fi
+          done
+          unset _p
+          hash -r 2>/dev/null || true
+          brew_bin="$(find_brew_bin || true)"
+          if [[ -n "$brew_bin" ]]; then
+            echo "[+] Homebrew installed ($brew_bin)."
+          fi
+        fi
+      fi
+    fi
 
     if [[ -z "$brew_bin" ]]; then
       echo "[!] Missing tools: ${brew_missing[*]}" >&2
@@ -439,7 +585,7 @@ ensure_python_venv() {
   fi
   if ! "$VENV_DIR/bin/python3" -c "import pyimg4, capstone, remotezip" >/dev/null 2>&1; then
     echo "[*] Installing required Python packages (pyimg4, capstone, remotezip)..."
-    "$VENV_DIR/bin/python3" -m pip install --quiet --upgrade pip
+    "$VENV_DIR/bin/python3" -m pip install --quiet --upgrade pip || true
     "$VENV_DIR/bin/python3" -m pip install --quiet pyimg4 capstone remotezip
   fi
 }
@@ -539,9 +685,7 @@ check_device_cpid() {
   elif [[ "$cpid" == "0x8000" ]]; then
     export YIGITZRA1N_DEVICE_SOC="samsung_0x8000"
     export YIGITZRA1N_S8000_CONFIRMED=1
-    echo "[WARN] Samsung A9 chip detected (CPID 0x8000 / N71AP, BDID ${bdid:-0x04})." >&2
-    echo "       Samsung A9 support is still EXPERIMENTAL (primary verified target: TSMC s8003); issues or instability may occur." >&2
-    echo "       Continuing automatically..." >&2
+    echo "[+] Confirmed Samsung A9 (iPhone 6s N71AP / s8000, BDID ${bdid:-0x04})."
     return 0
   else
     if [[ "$force" == "1" ]]; then
@@ -630,8 +774,7 @@ PY
     fi
     exit 1
   elif [[ "$hw" == "N71AP" || "$hw" == "n71ap" ]]; then
-    echo "[WARN] Connected iPhone 6s uses a Samsung A9 chip (N71AP / CPID 0x8000)." >&2
-    echo "       Samsung A9 support is still EXPERIMENTAL — issues or instability may occur. Continuing automatically." >&2
+    echo "[+] Confirmed Samsung A9 iPhone 6s (N71AP / CPID 0x8000)."
   fi
 }
 

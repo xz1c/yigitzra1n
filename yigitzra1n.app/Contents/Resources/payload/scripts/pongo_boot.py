@@ -304,7 +304,7 @@ def check_and_pwn_dfu(force: bool = False) -> None:
         )
     if "cpid: 0x8000" in low:
         print(
-            "[WARN] Samsung A9 (CPID 0x8000 / N71AP) detected — experimental support, issues or instability may occur. Continuing...",
+            "[+] Samsung A9 (CPID 0x8000 / N71AP) detected.",
             flush=True,
         )
     if "pwnd: yolo" in low:
@@ -551,7 +551,7 @@ def main() -> None:
     ap.add_argument("--ecid", default="", help="Target device decimal ECID for selecting per-device artifacts.")
     ap.add_argument("--skip-load", action="store_true", help="Skip uploading hw_init_probe.bin.")
     ap.add_argument("--skip-ssv", action="store_true", help="Disable APFS SSV in RAM and mount livefs R/W instead of sealed snapshot.")
-    ap.add_argument("--force", action="store_true", help="Allow non-TSMC CPID (experimental).")
+    ap.add_argument("--force", action="store_true", help="Allow unexpected/unsupported CPID.")
     ap.add_argument("--debug-pongo", action="store_true", help="Print raw PongoOS and pwnDFU console output.")
     argv = ["--skip-ssv" if a == "-skip-ssv" else a for a in sys.argv[1:]]
     args = ap.parse_args(argv)

@@ -30,7 +30,6 @@ It runs on both **macOS (Apple Silicon & Intel)** and **Linux (`x86_64`)**, with
 - **No untethered boot:** yigitzra1n is tethered. Every time the phone fully powers off, you need to boot it from your Mac or Linux PC using the desktop app or `yigitzra1n boot`.
 - **4.7-inch iPhone 6s only:** iPhone 6s Plus and iPhone SE (1st gen) are not supported.
 - **Touch ID does not work.**
-- **No guarantees on Samsung A9:** It definitely works on v1.25, but the Samsung A9 patches in v2/v3 haven't been verified on real hardware yet.
 
 ## Requirements
 
@@ -57,9 +56,10 @@ brew install libirecovery libimobiledevice libusbmuxd zstd
 brew install hudochenkov/sshpass/sshpass
 ./yigitzra1n.sh doctor
 ```
-- **Desktop GUI (macOS):** Open **`yigitzra1n.app`** (after `xattr -dr com.apple.quarantine .`). On first launch it installs itself into `~/Library/Application Support/yigitzra1n` and creates a shortcut at `/Applications/yigitzra1n.app`.
+- **Desktop GUI (macOS):** Open **`yigitzra1n.app`** (after `xattr -dr com.apple.quarantine .`). On first launch it installs itself into `~/Library/Application Support/yigitzra1n` and creates a shortcut at `/Applications/yigitzra1n.app`. Missing Homebrew and required formulas are also offered for automatic installation on first `prepare` / `install`.
 
-**Linux (`x86_64`, Ubuntu/Debian/Mint):**
+**Linux (`x86_64`, Ubuntu/Debian/Mint, Arch, Fedora):**
+Missing packages (`apt`, `pacman`, `dnf`) and non-root USB `udev` rules (`/etc/udev/rules.d/99-yigitzra1n.rules`) are installed automatically on first `prepare` / `install` / `boot`. If you prefer installing them manually:
 ```bash
 git clone https://github.com/yigitocak0-sys/yigitzra1n.git
 cd yigitzra1n
@@ -212,7 +212,6 @@ Artık hem **macOS (Apple Silicon & Intel)** hem de **Linux (`x86_64`)** üzerin
 - **Bilgisayarsız boot yok:** yigitzra1n tethered çalışır. Telefon tamamen kapanıp açıldığında Mac veya Linux bilgisayarınızdan masaüstü uygulaması ya da `yigitzra1n boot` ile açmanız gerekir.
 - **Sadece 4.7 inç iPhone 6s:** iPhone 6s Plus ve iPhone SE (1. nesil) desteklenmiyor.
 - **Touch ID çalışmıyor.**
-- **Samsung A9 için garanti yok:** 1.25 sürümünde kesin çalışıyor, ancak v2/v3'teki Samsung yamaları henüz gerçek cihazda doğrulanmadı.
 
 ## Gereksinimler
 
@@ -239,9 +238,10 @@ brew install libirecovery libimobiledevice libusbmuxd zstd
 brew install hudochenkov/sshpass/sshpass
 ./yigitzra1n.sh doctor
 ```
-- **Masaüstü GUI (macOS):** `xattr -dr com.apple.quarantine .` sonrası **`yigitzra1n.app`** uygulamasına çift tıklayın. İlk açılışta kendini `~/Library/Application Support/yigitzra1n` içine kurar ve `/Applications/yigitzra1n.app` kısayolunu ekler.
+- **Masaüstü GUI (macOS):** `xattr -dr com.apple.quarantine .` sonrası **`yigitzra1n.app`** uygulamasına çift tıklayın. İlk açılışta kendini `~/Library/Application Support/yigitzra1n` içine kurar ve `/Applications/yigitzra1n.app` kısayolunu ekler. Eksik Homebrew ve gerekli paketler de ilk `prepare` / `install` sırasında otomatik kurulum olarak sunulur.
 
-**Linux (`x86_64`, Ubuntu/Debian/Mint):**
+**Linux (`x86_64`, Ubuntu/Debian/Mint, Arch, Fedora):**
+Eksik paketler (`apt`, `pacman`, `dnf`) ve `sudo`'suz USB erişimi için `udev` kuralları (`/etc/udev/rules.d/99-yigitzra1n.rules`) ilk `prepare` / `install` / `boot` sırasında otomatik kurulur. Elle kurmak isterseniz:
 ```bash
 git clone https://github.com/yigitocak0-sys/yigitzra1n.git
 cd yigitzra1n

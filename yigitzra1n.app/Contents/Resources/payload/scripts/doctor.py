@@ -144,7 +144,7 @@ def main() -> int:
         if brew:
             p_ok(f"brew: {brew}")
         else:
-            p_fail("Homebrew not installed (https://brew.sh)")
+            p_warn("Homebrew not installed yet (prepare/install will offer to install it automatically, or visit https://brew.sh)")
 
         for tool, pkg in (
             ("zstd", "zstd"),
@@ -191,7 +191,26 @@ def main() -> int:
         if path_7z:
             p_ok(f"7z: {path_7z}")
         else:
-            p_fail("Missing 7z/7zz (sudo apt install 7zip || sudo apt install p7zip-full)")
+            p_fail("Missing 7z/7zz (install 7zip / p7zip-full / p7zip)")
+
+        for hdr_rel, pkg_hint in (
+            ("openssl/sha.h", "libssl-dev / openssl-devel / openssl"),
+            ("zlib.h", "zlib1g-dev / zlib-devel / zlib"),
+        ):
+            hdr_found = next(
+                (p for p in (f"/usr/include/{hdr_rel}", f"/usr/local/include/{hdr_rel}", f"/usr/include/x86_64-linux-gnu/{hdr_rel}") if os.path.isfile(p)),
+                "",
+            )
+            if hdr_found:
+                p_ok(f"{hdr_rel}: {hdr_found}")
+            else:
+                p_fail(f"Missing C header {hdr_rel} (install {pkg_hint})")
+
+        rc_venv, _, _ = run_cmd([sys.executable, "-c", "import venv, ensurepip"], timeout=5.0)
+        if rc_venv == 0:
+            p_ok("python3 venv + ensurepip: available")
+        else:
+            p_fail("Missing python3-venv / ensurepip (sudo apt install python3-venv)")
 
         print("\n[3] Linux USB/SSH & iOS SDK Dependencies")
         for tool in ("zstd", "iproxy", "idevice_id", "ideviceinfo", "irecovery", "sshpass"):
@@ -231,7 +250,7 @@ def main() -> int:
         if udev_has_pongo:
             p_ok("udev rules: PongoOS (05ac:4141) USB access configured")
         else:
-            p_warn("udev rules: no 05ac:4141 (PongoOS) rule found — run install/boot with sudo or add a udev rule")
+            p_warn("udev rules: no 05ac:4141 (PongoOS) rule found — will be installed automatically on prepare/install/boot")
 
     print("\n[4] Python Virtual Environment")
     if venv_py.is_file() and os.access(venv_py, os.X_OK):
@@ -339,9 +358,9 @@ def main() -> int:
             if bdid and bdid != "0x04":
                 p_fail(f"Unsupported board BDID={bdid} (only 4.7-inch iPhone 6s BDID 0x04 is supported)")
             elif cpid == "0x8003":
-                p_ok("TSMC A9 (CPID 0x8003 / N71mAP) — primary supported target")
+                p_ok("TSMC A9 (CPID 0x8003 / N71mAP) — supported target")
             elif cpid == "0x8000":
-                p_warn("Samsung A9 (CPID 0x8000 / N71AP) — experimental target; issues may occur")
+                p_ok("Samsung A9 (CPID 0x8000 / N71AP) — supported target")
             else:
                 p_fail(f"Unsupported CPID {cpid}")
             if mode == "Recovery":
@@ -364,7 +383,7 @@ def main() -> int:
             p_info(f"USB Normal device: ProductType={ptype or '?'} HardwareModel={hw or '?'} iOS={ios_ver or '?'} ({ios_build or '?'})")
             if ptype == "iPhone8,1":
                 if hw.lower() == "n71ap":
-                    p_warn("Samsung A9 (N71AP / CPID 0x8000) — experimental target; issues may occur")
+                    p_ok("Supported iPhone 6s — Samsung A9 (N71AP / CPID 0x8000)")
                 else:
                     p_ok(f"Supported iPhone 6s ({hw or 'N71mAP'})")
                 if ios_ver == "15.8.8":
