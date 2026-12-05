@@ -22,6 +22,11 @@ from pathlib import Path
 
 import pyimg4
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+import build_health_support
+
 os.umask(0o022)
 
 
@@ -519,6 +524,7 @@ def main() -> int:
         "System/Library/PrivateFrameworks/WatchFacesWallpaperSupport.framework",
         "System/Library/Carrier Bundles/iPhone/",
         "System/Library/CountryBundles/iPhone/",
+        *build_health_support.HEALTH_IP8_RESOURCE_PREFIXES,
     )
     ip8_exact = {
         "usr/sbin/fairplayd.H2",
@@ -541,6 +547,7 @@ def main() -> int:
         "System/Library/PrivateFrameworks/ToneKit.framework/TKRingtones.plist",
         "System/Library/LaunchDaemons/com.apple.jetsamproperties.D20.plist",
         "System/Library/xpc/launchd.plist",
+        *build_health_support.HEALTH_IP8_RESOURCE_EXACT,
         *EXPLICIT_IP8_COPIES,
         *MERGE_WITH_IPAD_FALLBACK,
     }
@@ -671,6 +678,16 @@ def main() -> int:
 
     # Re-ensure WatchFacesWallpaperSupport._CodeSignature wasn't re-copied from iPhone 8 PrivateFrameworks merge above
     shutil.rmtree(stage_r16 / "System/Library/PrivateFrameworks/WatchFacesWallpaperSupport.framework/_CodeSignature", ignore_errors=True)
+
+    if (mnt_ip8 / "System/Library/Health/FeedItemPlugins").is_dir() and (mnt_ip8_sys / "System/Library/Caches/com.apple.dyld").is_dir():
+        print("  [*] Building standalone Health.app support (34 iPhone 16.7.16 dylibs + resources + healthappd)...")
+        build_health_support.build_from_dirs(
+            ip8_rootfs=mnt_ip8,
+            ip8_cache_dir=mnt_ip8_sys / "System/Library/Caches/com.apple.dyld",
+            ipad_cache_dir=sys_dst / "System/Library/Caches/com.apple.dyld",
+            out_root=stage_r16,
+            ipad_existing_paths=r16_all_paths,
+        )
 
     print("  [*] Replacing iPad-only (~ipad) .loctable files & Cellular UI assets with iPhone 8 16.7.16 versions...")
     subprocess.run([args.venv_py, str(root_dir / "scripts/fix_loctables_iphone.py"), str(mnt_ip8), str(stage_r16)], check=True)

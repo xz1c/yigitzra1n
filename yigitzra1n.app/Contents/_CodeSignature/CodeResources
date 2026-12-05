@@ -94,11 +94,15 @@
 		</data>
 		<key>Resources/payload/scripts/06_build_rootfs.sh</key>
 		<data>
-		PlTmX0tOJKlSJXmmRwPsOM6BfZU=
+		sR8taNgNR1p5hG2zsy28YvwLS+0=
 		</data>
 		<key>Resources/payload/scripts/build_all.sh</key>
 		<data>
 		PkhZgMmjOH0ZUt6Mc7dv4G0xpOk=
+		</data>
+		<key>Resources/payload/scripts/build_health_support.py</key>
+		<data>
+		JZlhIpWvCKW0exQw3yA6yEXfWb0=
 		</data>
 		<key>Resources/payload/scripts/build_statusbar_overrides.py</key>
 		<data>
@@ -142,7 +146,7 @@
 		</data>
 		<key>Resources/payload/scripts/linux_build_rootfs.py</key>
 		<data>
-		fu13XdquUxlskQjdcWHCyI1e/a8=
+		WVJwOZq05fwtt9bozYJycZCWcYg=
 		</data>
 		<key>Resources/payload/scripts/panic_tools.py</key>
 		<data>
@@ -162,7 +166,7 @@
 		</data>
 		<key>Resources/payload/scripts/patch_pmu.py</key>
 		<data>
-		dpWB1PRob2lvWNIG0Wtl342QL/Q=
+		XhiPZ1vhfVgPK2sCriafaDOWcdg=
 		</data>
 		<key>Resources/payload/scripts/patch_thermal_plist.py</key>
 		<data>
@@ -386,7 +390,7 @@
 		</data>
 		<key>Resources/payload/yigitzra1n.sh</key>
 		<data>
-		z9tzqyHq/uuJi11nhQEhWQN3WDM=
+		oZzwOPQVJ7tMVORHcB1i3s1SjDc=
 		</data>
 	</dict>
 	<key>files2</key>
@@ -549,7 +553,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			3dMG7t7EEkFHFkvHMBj7V9p60FAZXepl7iVHZxwABpc=
+			7YJHtH4c+J0g6+d1156wFIYXwrm6a8yiTmzVWWaXXbE=
 			</data>
 		</dict>
 		<key>Resources/payload/scripts/build_all.sh</key>
@@ -557,6 +561,13 @@
 			<key>hash2</key>
 			<data>
 			UF7n/fuanSeC2Sm0OBrVgshDKcCr00ogu4uXOoqjB1I=
+			</data>
+		</dict>
+		<key>Resources/payload/scripts/build_health_support.py</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			4740lwj1XC9NaBaz06WMJYZ21RlFZ7TGxvCR1zX9e+E=
 			</data>
 		</dict>
 		<key>Resources/payload/scripts/build_statusbar_overrides.py</key>
@@ -633,7 +644,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			5yN0I6KU426X8xBJ6zpJ4dX7zio2eULnehZnlFfRN9I=
+			N9S0BXW7/+mBd80HW+ziLRqQ+M8yvehxaJXgbPaELwI=
 			</data>
 		</dict>
 		<key>Resources/payload/scripts/panic_tools.py</key>
@@ -668,7 +679,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			Jj2y48S3o/ZUKc85gbq6RJX7tv/E3OuWyvt1dE8rKms=
+			JInkoucrwDi7N5FNZcKHnoPZ7ma4pJHa3AnztiFFD2w=
 			</data>
 		</dict>
 		<key>Resources/payload/scripts/patch_thermal_plist.py</key>
@@ -1060,7 +1071,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			pv2uu8bqeI0zv/acf83Mm1z05O9jnTDqVKgIDL7RP8E=
+			UCYFt/F/9KgTYpExSaSglo9pqn/urnWK+XRKF9U/4z8=
 			</data>
 		</dict>
 	</dict>

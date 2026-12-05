@@ -38,6 +38,7 @@ PATCH_VERSIONS: dict[str, str] = {
     "photos_poster_fix": "1.0",
     "adhoc_sign_fix": "1.0",
     "sn2400_charger": "10.0",
+    "health_support": "1.0",
 }
 
 ADHOC_SIGN_TARGETS: tuple[tuple[str, str], ...] = (
@@ -855,6 +856,102 @@ def restore_photos_poster_fix_ssh(host: str, pw: str, opts: list[str]) -> bool:
     )
     return "RESTORED" in r.stdout
 
+def _find_16716_ipsws(root_dir: Path, ipsw_dir_arg: str = "") -> tuple[Path | None, Path | None]:
+    search_dirs: list[Path] = []
+    if ipsw_dir_arg:
+        search_dirs.append(Path(ipsw_dir_arg))
+    search_dirs.append(root_dir / "ipsw")
+    mac_app_support = Path.home() / "Library/Application Support/yigitzra1n/ipsw"
+    if mac_app_support not in search_dirs:
+        search_dirs.append(mac_app_support)
+
+    ip8: Path | None = None
+    ipad: Path | None = None
+    for d in search_dirs:
+        if not d.is_dir():
+            continue
+        if ip8 is None:
+            cands = sorted(p for p in d.glob("iPhone_4.7_P3_16.7.16_*.ipsw") if p.is_file() and not p.name.endswith(".part"))
+            if cands:
+                ip8 = cands[0]
+        if ipad is None:
+            cands = sorted(p for p in d.glob("iPad_64bit_TouchID_ASTC_16.7.16_*.ipsw") if p.is_file() and not p.name.endswith(".part"))
+            if cands:
+                ipad = cands[0]
+        if ip8 and ipad:
+            break
+    return ip8, ipad
+
+
+def apply_health_support_ssh(
+    host: str,
+    pw: str,
+    opts: list[str],
+    root_dir: Path,
+    ipsw_dir_arg: str = "",
+) -> tuple[bool, str]:
+    ver = PATCH_VERSIONS["health_support"]
+    cache_tgz = root_dir / "build/health_support_payload.tgz"
+    cache_stamp = root_dir / f"build/.health_support_v{ver}.stamp"
+
+    have_cache = (
+        cache_tgz.is_file()
+        and cache_tgz.stat().st_size > 5_000_000
+        and cache_stamp.is_file()
+        and cache_stamp.read_text(encoding="utf-8", errors="ignore").strip() == ver
+    )
+    if not have_cache:
+        ip8_ipsw, ipad_ipsw = _find_16716_ipsws(root_dir, ipsw_dir_arg)
+        if not ip8_ipsw or not ipad_ipsw:
+            return (
+                False,
+                "skipped (iPhone 8 & iPad 5 16.7.16 IPSWs not found in ipsw/; keep both IPSWs and re-run 'yigitzra1n patch' to install Health.app support)",
+            )
+        builder = root_dir / "scripts/build_health_support.py"
+        if not builder.is_file():
+            return False, f"skipped (missing builder script: {builder})"
+        print("  [*] Building standalone Health.app support payload from local 16.7.16 IPSWs (one-time)...")
+        r_bld = subprocess.run(
+            [
+                sys.executable,
+                str(builder),
+                "--ip8-ipsw",
+                str(ip8_ipsw),
+                "--ipad-ipsw",
+                str(ipad_ipsw),
+                "--out-tgz",
+                str(cache_tgz),
+            ],
+            check=False,
+        )
+        if r_bld.returncode != 0 or not cache_tgz.is_file():
+            return False, f"builder exited with code {r_bld.returncode}"
+        cache_stamp.parent.mkdir(parents=True, exist_ok=True)
+        cache_stamp.write_text(f"{ver}\n", encoding="utf-8")
+
+    remote_tgz = "/tmp/yigitz_health_support.tgz"
+    scp_put(host, pw, opts, cache_tgz, remote_tgz)
+    inst_cmd = f"""
+    set -e
+    mount -uw / 2>/dev/null || true
+    mkdir -p /Library/LaunchDaemons /System/Library/Health/FeedItemPlugins /System/Library/Health/Plugins /System/Library/Health/Assets
+    tar -xzf "{remote_tgz}" -C /
+    rm -f "{remote_tgz}"
+    chown -R 0:0 /System/Library/Health/FeedItemPlugins /System/Library/Health/Plugins/HealthAppPlugin.bundle /System/Library/Health/Assets/ActivitySharingAssets.bundle 2>/dev/null || true
+    chmod 644 /System/Library/LaunchDaemons/com.apple.healthappd.plist /Library/LaunchDaemons/com.apple.healthappd.plist 2>/dev/null || true
+    chown 0:0 /System/Library/LaunchDaemons/com.apple.healthappd.plist /Library/LaunchDaemons/com.apple.healthappd.plist 2>/dev/null || true
+    chmod 755 /System/Library/PrivateFrameworks/HealthPluginHost.framework/healthappd /System/Library/PrivateFrameworks/HealthRecordServices.framework/healthrecordsd 2>/dev/null || true
+    launchctl unload /Library/LaunchDaemons/com.apple.healthappd.plist 2>/dev/null || true
+    launchctl load -w /Library/LaunchDaemons/com.apple.healthappd.plist 2>/dev/null || true
+    killall -9 Health healthappd healthd 2>/dev/null || true
+    sync
+    """
+    r_inst = ssh_run(host, pw, opts, inst_cmd, timeout=90)
+    if r_inst.returncode != 0:
+        raise RuntimeError(f"Failed installing Health support on device: {r_inst.stderr.strip()}")
+    return True, "installed 34 standalone Health dylibs, 26 framework resources, FeedItemPlugins & healthappd"
+
+
 def check_device_needs_kernel(args: argparse.Namespace) -> int:
     try:
         with usb_ssh.open_usb_ssh(host=args.host, explicit_port=args.port, wait_tries=15) as (host, _port, pw, opts):
@@ -1110,6 +1207,17 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
         else:
             skipped_names.append("sn2400_charger")
 
+        if plan["health_support"][0]:
+            h_ok, h_msg = apply_health_support_ssh(host, pw, opts, root_dir, ipsw_dir_arg=args.ipsw_dir)
+            if h_ok:
+                print(f"  [+] health_support v{PATCH_VERSIONS['health_support']}: {h_msg}")
+                applied_names.append("health_support")
+                record_patch("health_support")
+            else:
+                print(f"  [!] health_support: {h_msg}")
+        else:
+            skipped_names.append("health_support")
+
         if manifest_dirty:
             write_patch_manifest_ssh(host, pw, opts, manifest, root_dir)
             print(f"  [+] Saved versioned patch manifest: {PATCH_MANIFEST_REMOTE}")
@@ -1142,6 +1250,7 @@ def main() -> None:
     ap.add_argument("--launcher", default="")
     ap.add_argument("--photos-dylib", default="")
     ap.add_argument("--charger-daemon", default="")
+    ap.add_argument("--ipsw-dir", default="")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--restore", action="store_true")

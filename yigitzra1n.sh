@@ -2359,7 +2359,7 @@ cmd_patch() {
     ensure_local_sn2400_charger
   fi
 
-  local pm_args=(--root-dir "$ROOT_DIR" --host "$DEVICE_HOST" --port "$p_port")
+  local pm_args=(--root-dir "$ROOT_DIR" --ipsw-dir "$IPSW_DIR" --host "$DEVICE_HOST" --port "$p_port")
   [[ "$RESTORE_PMU" -eq 1 ]] && pm_args+=(--restore)
   [[ "$REBUILD_PMU" -eq 1 || "$FORCE" -eq 1 ]] && pm_args+=(--force)
   [[ "$SKIP_DOWNLOAD" -eq 1 ]] && pm_args+=(--skip-download)

@@ -632,6 +632,26 @@ if [[ -d "$MNT_IP8/System/Library/PrivateFrameworks/WatchFacesWallpaperSupport.f
   chmod 755 "$WF_DST/WatchFacesWallpaperSupport"
 fi
 
+if [[ -d "$MNT_IP8/System/Library/Health/FeedItemPlugins" && -d "$MNT_IP8_SYS/System/Library/Caches/com.apple.dyld" ]]; then
+  echo "  [*] Building standalone Health.app support (34 iPhone 16.7.16 dylibs + resources + healthappd)..."
+  "$VENV_PY" "$ROOT_DIR/scripts/build_health_support.py" \
+    --ip8-rootfs "$MNT_IP8" \
+    --ip8-cache-dir "$MNT_IP8_SYS/System/Library/Caches/com.apple.dyld" \
+    --ipad-rootfs "$MNT_R16" \
+    --ipad-cache-dir "$MNT_R16/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld" \
+    --out-root "$MNT_R16"
+  chown -R root:wheel \
+    "$MNT_R16/System/Library/Health/FeedItemPlugins" \
+    "$MNT_R16/System/Library/Health/Plugins/HealthAppPlugin.bundle" \
+    "$MNT_R16/System/Library/Health/Assets/ActivitySharingAssets.bundle" \
+    "$MNT_R16/System/Library/LaunchDaemons/com.apple.healthappd.plist" \
+    "$MNT_R16/Library/LaunchDaemons/com.apple.healthappd.plist" \
+    "$MNT_R16/System/Library/PrivateFrameworks/Health"*.framework \
+    "$MNT_R16/System/Library/PrivateFrameworks/RespiratoryHealthUI.framework" \
+    "$MNT_R16/System/Library/PrivateFrameworks/Sleep"*.framework \
+    "$MNT_R16/System/Library/PrivateFrameworks/CompanionHealthDaemon.framework" 2>/dev/null || true
+fi
+
 echo "  [*] Syncing iPhone 8 UI assets and Carrier Bundles quietly in background..."
 (
   rsync -aqm --ignore-existing --include='*/' --include='*~iphone*' --include='*667h*' --include='*568h*' --exclude='*' \
