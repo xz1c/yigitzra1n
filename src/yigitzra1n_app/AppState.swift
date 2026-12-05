@@ -28,6 +28,20 @@ final class AppState: ObservableObject {
     @Published var isSendingMessage: Bool = false
     @Published var messagesError: String?
 
+    @Published var crashLogs: [CrashLogEntry] = []
+    @Published var isLoadingCrashLogs: Bool = false
+    @Published var crashLogsError: String?
+    @Published var sendingCrashPath: String?
+    @Published var sentCrashPaths: Set<String> = []
+
+    @Published var otaManifest: OtaManifest?
+    @Published var otaZipAsset: GitHubAsset?
+    @Published var isLoadingOta: Bool = false
+    @Published var isApplyingOta: Bool = false
+    @Published var otaStatusText: String?
+    @Published var otaError: String?
+    @Published var otaNeedsRespring: Bool = false
+
     private var lastAutoCheckDate: Date = .distantPast
 
     var hasUnsavedChanges: Bool {
@@ -117,6 +131,7 @@ final class AppState: ObservableObject {
                 self.isLoadingReleases = false
                 guard case .success(let list) = result else { return }
                 self.releases = list
+                self.loadOtaManifestFromReleases(list)
                 for rel in list {
                     if let asset = rel.assets.first(where: { $0.name == "yigitzra1n-app.zip" }) {
                         let stamp = self.assetStamp(release: rel, asset: asset)
@@ -229,6 +244,7 @@ final class AppState: ObservableObject {
                 switch result {
                 case .success(let list):
                     self.releases = list
+                    self.loadOtaManifestFromReleases(list)
                 case .failure(let err):
                     self.releasesError = err.localizedDescription
                 }
@@ -371,6 +387,162 @@ final class AppState: ObservableObject {
                     self.isSendingMessage = false
                     self.messagesError = "Could not read device ID: \(error.localizedDescription)"
                     onDone(false)
+                }
+            }
+        }
+    }
+
+    func loadCrashLogs() {
+        guard !isLoadingCrashLogs else { return }
+        isLoadingCrashLogs = true
+        crashLogsError = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let logs = try HelperBridge.shared.fetchCrashLogs()
+                DispatchQueue.main.async {
+                    self.crashLogs = logs
+                    self.isLoadingCrashLogs = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.crashLogsError = error.localizedDescription
+                    self.isLoadingCrashLogs = false
+                }
+            }
+        }
+    }
+
+    func sendCrashLog(_ entry: CrashLogEntry) {
+        guard sendingCrashPath == nil else { return }
+        sendingCrashPath = entry.path
+        crashLogsError = nil
+        let nameToSend = senderName
+        let curStatus = status
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let st: DeviceStatus
+                if let existing = curStatus, !existing.deviceClientId.isEmpty {
+                    st = existing
+                } else {
+                    st = try HelperBridge.shared.fetchStatus()
+                }
+                let raw = try HelperBridge.shared.readCrashLog(path: entry.path)
+                NetworkService.shared.sendCrashLog(
+                    clientId: st.deviceClientId,
+                    fileName: entry.name,
+                    data: raw,
+                    iosVersion: st.iosVersion,
+                    board: st.board,
+                    senderName: nameToSend
+                ) { result in
+                    DispatchQueue.main.async {
+                        self.sendingCrashPath = nil
+                        switch result {
+                        case .success:
+                            self.sentCrashPaths.insert(entry.path)
+                            self.loadMessages(silent: false)
+                        case .failure(let err):
+                            self.crashLogsError = err.localizedDescription
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.sendingCrashPath = nil
+                    self.crashLogsError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func installedPatchVersion(for id: String) -> String {
+        status?.installedPatches?[id] ?? ""
+    }
+
+    func isPatchOutdated(id: String, remoteVersion: String) -> Bool {
+        let cur = installedPatchVersion(for: id)
+        if cur.isEmpty { return true }
+        return compareVersions(remoteVersion, cur) > 0
+    }
+
+    var pendingOtaPatches: [OtaPatchItem] {
+        guard let m = otaManifest else { return [] }
+        return m.patches.filter { isPatchOutdated(id: $0.id, remoteVersion: $0.version) }
+    }
+
+    func loadOtaManifestFromReleases(_ list: [GitHubRelease]) {
+        var foundManifest: GitHubAsset?
+        var foundZip: GitHubAsset?
+        for rel in list {
+            if let ma = rel.assets.first(where: { $0.name == "yigitzra1n-ota-manifest.json" }),
+               let za = rel.assets.first(where: { $0.name == "yigitzra1n-ota-patches.zip" }) {
+                foundManifest = ma
+                foundZip = za
+                break
+            }
+        }
+        otaZipAsset = foundZip
+        guard let ma = foundManifest else {
+            return
+        }
+        isLoadingOta = true
+        otaError = nil
+        NetworkService.shared.fetchOtaManifest(from: ma.browserDownloadUrl) { result in
+            DispatchQueue.main.async {
+                self.isLoadingOta = false
+                switch result {
+                case .success(let manifest):
+                    self.otaManifest = manifest
+                case .failure(let err):
+                    self.otaError = err.localizedDescription
+                }
+            }
+        }
+    }
+
+    func applyOtaPatch(patchId: String = "all") {
+        guard !isApplyingOta, let zipAsset = otaZipAsset else { return }
+        let expectedSha = otaManifest?.archiveSha256 ?? ""
+        isApplyingOta = true
+        otaError = nil
+        otaStatusText = "Downloading OTA patches..."
+        NetworkService.shared.downloadFile(from: zipAsset.browserDownloadUrl) { result in
+            switch result {
+            case .failure(let err):
+                DispatchQueue.main.async {
+                    self.isApplyingOta = false
+                    self.otaStatusText = nil
+                    self.otaError = err.localizedDescription
+                }
+            case .success(let localUrl):
+                DispatchQueue.main.async {
+                    self.otaStatusText = patchId == "all" ? "Applying OTA patches..." : "Applying \(patchId)..."
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let res = HelperBridge.shared.applyOtaPatch(zipPath: localUrl.path, expectedSha: expectedSha, patchId: patchId)
+                    try? FileManager.default.removeItem(at: localUrl)
+                    DispatchQueue.main.async {
+                        self.isApplyingOta = false
+                        if res.ok {
+                            let appliedList = res.applied ?? []
+                            if let updatedMap = res.installedPatches, var curSt = self.status {
+                                curSt.installedPatches = updatedMap
+                                self.status = curSt
+                            }
+                            if res.needsRespring == true {
+                                self.otaNeedsRespring = true
+                            }
+                            if appliedList.isEmpty {
+                                self.otaStatusText = "All OTA patches are already up to date."
+                            } else {
+                                self.otaStatusText = "Applied \(appliedList.count) patch(es): \(appliedList.joined(separator: ", "))"
+                            }
+                            self.refreshStatus()
+                        } else {
+                            self.otaStatusText = nil
+                            self.otaError = res.error ?? "Failed to apply OTA patch"
+                        }
+                    }
                 }
             }
         }

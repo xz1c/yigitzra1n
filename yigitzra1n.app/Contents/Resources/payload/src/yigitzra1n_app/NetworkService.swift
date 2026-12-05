@@ -6,6 +6,7 @@ final class NetworkService {
     private let releasesURL = URL(string: "https://api.github.com/repos/yigitocak0-sys/yigitzra1n/releases?per_page=10")!
     private let messageURL = URL(string: "https://telemetry.yigitz.com/v1/message")!
     private let messagesURL = URL(string: "https://telemetry.yigitz.com/v1/messages")!
+    private let messageFileURL = URL(string: "https://telemetry.yigitz.com/v1/message_file")!
 
     func fetchReleases(completion: @escaping (Result<[GitHubRelease], Error>) -> Void) {
         var req = URLRequest(url: releasesURL)
@@ -142,6 +143,74 @@ final class NetworkService {
             } else {
                 let detail = data.flatMap { String(data: $0, encoding: .utf8) } ?? "HTTP \(code)"
                 completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Failed to send: \(detail)"])))
+            }
+        }.resume()
+    }
+
+    func sendCrashLog(clientId: String, fileName: String, data: Data, iosVersion: String, board: String, senderName: String = "", note: String = "", completion: @escaping (Result<Void, Error>) -> Void) {
+        var req = URLRequest(url: messageFileURL)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 25
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue("yigitzra1n-ios-app/\(YIGITZRA1N_APP_VERSION)", forHTTPHeaderField: "User-Agent")
+        req.setValue(clientId, forHTTPHeaderField: "X-Client-Id")
+        req.setValue(fileName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fileName, forHTTPHeaderField: "X-Filename")
+        req.setValue(board, forHTTPHeaderField: "X-Host-Arch")
+        req.setValue("iOS \(iosVersion)", forHTTPHeaderField: "X-Host-OS")
+        req.setValue("app-\(YIGITZRA1N_APP_VERSION)", forHTTPHeaderField: "X-Tool-Version")
+        let cleanName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty {
+            let enc = String(cleanName.prefix(40)).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            req.setValue(enc, forHTTPHeaderField: "X-Sender-Name")
+        }
+        let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanNote.isEmpty {
+            let enc = String(cleanNote.prefix(300)).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            req.setValue(enc, forHTTPHeaderField: "X-Message")
+        }
+        req.httpBody = data
+
+        URLSession.shared.dataTask(with: req) { respData, resp, err in
+            if let err = err {
+                completion(.failure(err))
+                return
+            }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200 || code == 201 {
+                completion(.success(()))
+            } else if code == 429 {
+                completion(.failure(NSError(domain: "net", code: 429, userInfo: [NSLocalizedDescriptionKey: "Too many files uploaded. Please wait a minute."])))
+            } else {
+                let detail = respData.flatMap { String(data: $0, encoding: .utf8) } ?? "HTTP \(code)"
+                completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Upload failed: \(detail)"])))
+            }
+        }.resume()
+    }
+
+    func fetchOtaManifest(from urlString: String, completion: @escaping (Result<OtaManifest, Error>) -> Void) {
+        guard let url = URL(string: urlString) else {
+            completion(.failure(NSError(domain: "net", code: -2, userInfo: [NSLocalizedDescriptionKey: "Invalid manifest URL"])))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 15
+        req.setValue("yigitzra1n-ios-app/\(YIGITZRA1N_APP_VERSION)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if let err = err {
+                completion(.failure(err))
+                return
+            }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200, let data = data else {
+                completion(.failure(NSError(domain: "net", code: code, userInfo: [NSLocalizedDescriptionKey: "Failed to load OTA manifest (HTTP \(code))"])))
+                return
+            }
+            do {
+                let manifest = try JSONDecoder().decode(OtaManifest.self, from: data)
+                completion(.success(manifest))
+            } catch {
+                completion(.failure(error))
             }
         }.resume()
     }

@@ -149,6 +149,7 @@ struct DeviceStatus: Codable {
     var deviceClientId: String
     var tweaks: TweaksConfig
     var posterboard: PosterBoardStatus
+    var installedPatches: [String: String]?
 
     enum CodingKeys: String, CodingKey {
         case ok
@@ -162,6 +163,7 @@ struct DeviceStatus: Codable {
         case deviceClientId = "device_client_id"
         case tweaks
         case posterboard
+        case installedPatches = "installed_patches"
     }
 }
 
@@ -237,6 +239,12 @@ struct TelemetryMessage: Codable, Identifiable {
     }
 }
 
+struct ChatAttachment: Codable, Equatable {
+    var id: Int
+    var name: String
+    var size: Int
+}
+
 struct ChatItem: Codable, Identifiable, Equatable {
     var uid: String
     var msgId: Int
@@ -246,6 +254,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
     var readTs: Int?
     var context: String?
     var senderName: String?
+    var attachment: ChatAttachment?
 
     var id: String { uid }
     var isDev: Bool { sender == "dev" }
@@ -259,6 +268,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
         case readTs = "read_ts"
         case context
         case senderName = "sender_name"
+        case attachment
     }
 }
 
@@ -275,5 +285,80 @@ struct TelemetryMessagesResponse: Codable {
         case items
         case unreadCount = "unread_count"
         case displayName = "display_name"
+    }
+}
+
+struct CrashLogEntry: Codable, Identifiable, Equatable {
+    var name: String
+    var path: String
+    var size: Int
+    var mtime: Int
+    var category: String
+
+    var id: String { path }
+}
+
+struct CrashLogsResponse: Codable {
+    var ok: Bool
+    var logs: [CrashLogEntry]?
+    var error: String?
+}
+
+struct OtaPatchItem: Codable, Identifiable, Equatable {
+    var id: String
+    var version: String
+    var title: String
+    var summary: String
+    var requiresRespring: Bool?
+    var requiresReboot: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case version
+        case title
+        case summary
+        case requiresRespring = "requires_respring"
+        case requiresReboot = "requires_reboot"
+    }
+}
+
+struct DesktopOnlyPatchItem: Codable, Identifiable, Equatable {
+    var id: String
+    var version: String
+    var title: String
+    var note: String
+}
+
+struct OtaManifest: Codable {
+    var schema: Int?
+    var yigitzra1nVersion: String?
+    var archiveSha256: String?
+    var patches: [OtaPatchItem]
+    var desktopOnly: [DesktopOnlyPatchItem]?
+
+    enum CodingKeys: String, CodingKey {
+        case schema
+        case yigitzra1nVersion = "yigitzra1n_version"
+        case archiveSha256 = "archive_sha256"
+        case patches
+        case desktopOnly = "desktop_only"
+    }
+}
+
+struct OtaApplyResult: Codable {
+    var ok: Bool
+    var error: String?
+    var applied: [String]?
+    var needsRespring: Bool?
+    var needsReboot: Bool?
+    var installedPatches: [String: String]?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case error
+        case applied
+        case needsRespring = "needs_respring"
+        case needsReboot = "needs_reboot"
+        case installedPatches = "installed_patches"
     }
 }

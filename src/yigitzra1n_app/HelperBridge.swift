@@ -155,4 +155,32 @@ final class HelperBridge {
     func relaunchApp() {
         _ = run(["relaunch"])
     }
+
+    func fetchCrashLogs() throws -> [CrashLogEntry] {
+        let r = run(["crash-logs"])
+        guard r.code == 0 else {
+            throw NSError(domain: "yigitzra1n", code: Int(r.code), userInfo: [NSLocalizedDescriptionKey: r.stderr.isEmpty ? "Failed to read crash logs" : r.stderr])
+        }
+        let parsed = try JSONDecoder().decode(CrashLogsResponse.self, from: r.stdout)
+        if !parsed.ok {
+            throw NSError(domain: "yigitzra1n", code: 1, userInfo: [NSLocalizedDescriptionKey: parsed.error ?? "Helper error"])
+        }
+        return parsed.logs ?? []
+    }
+
+    func readCrashLog(path: String) throws -> Data {
+        let r = run(["read-crash-log", path])
+        guard r.code == 0, !r.stdout.isEmpty else {
+            throw NSError(domain: "yigitzra1n", code: Int(r.code), userInfo: [NSLocalizedDescriptionKey: r.stderr.isEmpty ? "Could not read log file" : r.stderr])
+        }
+        return r.stdout
+    }
+
+    func applyOtaPatch(zipPath: String, expectedSha: String = "", patchId: String = "all") -> OtaApplyResult {
+        let r = run(["apply-ota-patch", zipPath, expectedSha, patchId])
+        if let res = try? JSONDecoder().decode(OtaApplyResult.self, from: r.stdout) {
+            return res
+        }
+        return OtaApplyResult(ok: false, error: r.stderr.isEmpty ? "Helper error (\(r.code))" : r.stderr, applied: nil, needsRespring: nil, needsReboot: nil, installedPatches: nil)
+    }
 }

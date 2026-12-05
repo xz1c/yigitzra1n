@@ -104,6 +104,10 @@
 		<data>
 		JZlhIpWvCKW0exQw3yA6yEXfWb0=
 		</data>
+		<key>Resources/payload/scripts/build_ota_release.py</key>
+		<data>
+		gEuDddXXsO/XtYwYgTHSv0F7WgE=
+		</data>
 		<key>Resources/payload/scripts/build_statusbar_overrides.py</key>
 		<data>
 		o7INDIvown3kFbJrxfrVeOx9D/0=
@@ -334,11 +338,11 @@
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/AppModels.swift</key>
 		<data>
-		G+mi86bTpzqUcRS0iay4SKb6Wf4=
+		pTqxvTBwapQUzxUnzwE9Hd2sVyc=
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/AppState.swift</key>
 		<data>
-		8jxiH6c10JoMOmdzI/3MvFwOkKg=
+		FztwLF1fuvTlNHn3Fm0bMaWF5Bk=
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/FeaturesView.swift</key>
 		<data>
@@ -346,19 +350,19 @@
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/HelperBridge.swift</key>
 		<data>
-		MToEWwGiqyYCZpQbuyZAWx/zRls=
+		lxH5yeek0idyYTtW1mhr1rS8Mwo=
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/MessagesView.swift</key>
 		<data>
-		if+ihww0QUw0sylUmPG1jouJajo=
+		2halr0Ik9nAnURcBXMf1Vcmz8Wo=
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/NetworkService.swift</key>
 		<data>
-		aiH7jbYtr7Xv36SkT0fcowqLPxY=
+		cTuzbjz75/ob6fSL7tMp743vmTM=
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/UpdatesView.swift</key>
 		<data>
-		NEsSbah5Hyh3jIyROWzAoykYFx8=
+		pRN0jw0pD2PzFpWEIQghnGSJRn8=
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/WallpapersView.swift</key>
 		<data>
@@ -370,7 +374,7 @@
 		</data>
 		<key>Resources/payload/src/yigitzra1n_app/yigitzra1n_helper.m</key>
 		<data>
-		g3ZWwXNTyofJFwoeLkPoqcnkrU0=
+		gPLxR1ZIk2TXoCDOAehrW9KGtUQ=
 		</data>
 		<key>Resources/payload/src/yigitzra1n_givemeroot.c</key>
 		<data>
@@ -568,6 +572,13 @@
 			<key>hash2</key>
 			<data>
 			4740lwj1XC9NaBaz06WMJYZ21RlFZ7TGxvCR1zX9e+E=
+			</data>
+		</dict>
+		<key>Resources/payload/scripts/build_ota_release.py</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			cIoL9MDrmBJa2acKgPZHMvLHFDO5iqX004eLxOX2IoM=
 			</data>
 		</dict>
 		<key>Resources/payload/scripts/build_statusbar_overrides.py</key>
@@ -973,14 +984,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			DA/nv8hx9I3j1azy9OX/r2R5lxsL10636tVWaCn111w=
+			M9f687voHbm2+Ua4VZ/2l0k/qLp0zFRLniH259gfkqI=
 			</data>
 		</dict>
 		<key>Resources/payload/src/yigitzra1n_app/AppState.swift</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			msUoKMr/uNqjS3mCBY3MPl4ZV2Tg4RCPOUnwfyTPhBA=
+			7HXCKwByDGRwl8isKVMQCCh0oLaeZrykoP6u1+JU6mM=
 			</data>
 		</dict>
 		<key>Resources/payload/src/yigitzra1n_app/FeaturesView.swift</key>
@@ -994,28 +1005,28 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			xDUrX83Hr4NorUeYwGzq3XAoSeHoOQvudP36VRHGQ+w=
+			sUGdaiplmwGYUPfTajxHSEWSH2wDD8lXHctGXoilJ/M=
 			</data>
 		</dict>
 		<key>Resources/payload/src/yigitzra1n_app/MessagesView.swift</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			R+rQpkUmEvbMuwvuA+e3JBWrtlR4e4dsO1gNluH6oQo=
+			h3cgmf5lKXzKb9PL/6N488J5reARWjCcOkb/KyZy6Lk=
 			</data>
 		</dict>
 		<key>Resources/payload/src/yigitzra1n_app/NetworkService.swift</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			lmnWaqetSwlfmjwfa9mqEH8qLyFWovc8iKwyeptNvVc=
+			2sv8/Rv3U+IsJyce0ViIV7M8Wiq4GDHlwESwxKhhp7c=
 			</data>
 		</dict>
 		<key>Resources/payload/src/yigitzra1n_app/UpdatesView.swift</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			jxVk2t7pHjoVn2hNkZC+qHHKg86JVFf2ZfMI1ovEfx0=
+			oOcDpiaqBXxjlfUr5mvttkEKku19rld/ijFi27PAlmk=
 			</data>
 		</dict>
 		<key>Resources/payload/src/yigitzra1n_app/WallpapersView.swift</key>
@@ -1036,7 +1047,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			zboNU6qxJijkizc1qEVrg+vcQ2KiidmZk2M17+WwXfc=
+			KrkDTDrVz3xqcx4+ydUukM+cSYNVF/J9gtfSwIIsLuc=
 			</data>
 		</dict>
 		<key>Resources/payload/src/yigitzra1n_givemeroot.c</key>
