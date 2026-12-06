@@ -508,8 +508,8 @@ def main() -> int:
     mnt_ip8 = work / "mnt_ip8"
 
     ip8_prefixes = (
-        *(f"Applications/{a}/" for a in ("MobilePhone.app", "FTMInternal-4.app", "Passbook.app", "Calculator.app", "Compass.app", "Health.app")),
-        *(f"private/var/staged_system_apps/{a}/" for a in ("MobilePhone.app", "FTMInternal-4.app", "Passbook.app", "Calculator.app", "Compass.app", "Health.app")),
+        *(f"Applications/{a}/" for a in ("MobilePhone.app", "FTMInternal-4.app", "Passbook.app", "Calculator.app", "Compass.app", "Health.app", "MobileNotes.app")),
+        *(f"private/var/staged_system_apps/{a}/" for a in ("MobilePhone.app", "FTMInternal-4.app", "Passbook.app", "Calculator.app", "Compass.app", "Health.app", "MobileNotes.app")),
         "System/Library/CoreServices/AegirProxyApp.app",
         "System/Library/PrivateFrameworks/NanoUniverse.framework/",
         "System/Library/PrivateFrameworks/ClockKitUI.framework/",
@@ -591,19 +591,21 @@ def main() -> int:
         ip8_app_dmg = dmgs_dir / "ip8_app.dmg"
         extract_zip_entry_progress(Path(args.ipsw_ip8), args.ip8_app, ip8_app_dmg, f"iPhone 8 Cryptex AppOS ({args.ip8_app})")
         ip8_app_img = ApfsImage(apfs_tool, ip8_app_dmg)
-        for app_name in ("MobilePhone.app", "FTMInternal-4.app", "Passbook.app", "Calculator.app", "Compass.app", "Health.app"):
+        for app_name in ("MobilePhone.app", "FTMInternal-4.app", "Passbook.app", "Calculator.app", "Compass.app", "Health.app", "MobileNotes.app"):
             if ip8_app_img.run("stat", f"/Applications/{app_name}", check=False, capture=True).returncode == 0:
                 app_dst = mnt_ip8_app / "Applications" / app_name
                 app_dst.mkdir(parents=True, exist_ok=True)
                 ip8_app_img.run("extractall", f"/Applications/{app_name}", str(app_dst), check=True)
         ip8_app_dmg.unlink(missing_ok=True)
 
-    for app in ("MobilePhone.app", "FTMInternal-4.app", "Passbook.app", "Calculator.app", "Compass.app", "Health.app"):
+    for app in ("MobilePhone.app", "FTMInternal-4.app", "Passbook.app", "Calculator.app", "Compass.app", "Health.app", "MobileNotes.app"):
         for app_dir in (mnt_ip8 / "Applications", mnt_ip8 / "private/var/staged_system_apps", mnt_ip8_app / "Applications"):
             cand = app_dir / app
             if cand.is_dir():
                 merge_tree(cand, stage_r16 / "Applications" / app, overwrite=True)
                 break
+    if (stage_r16 / "Applications/MobileNotes.app").is_dir():
+        shutil.rmtree(stage_r16 / "private/var/staged_system_apps/MobileNotes.app", ignore_errors=True)
 
     for rel, ovr in (
         ("System/Library/CoreServices/AegirProxyApp.app", True),
@@ -845,8 +847,8 @@ def main() -> int:
         ("System/Library/PrivateFrameworks/PridePoster.framework/PlugIns/PridePosterExtension.appex/PridePosterExtension", "PridePosterExtension.orig", "/usr/lib/libn71m_pridefix.dylib", "com.apple.PridePoster.PridePosterExtension", False),
         ("System/Library/CoreServices/AegirProxyApp.app/PlugIns/AegirPoster.appex/AegirPoster", "AegirPoster.orig", "/usr/lib/libn71m_pridefix.dylib", "com.apple.NanoUniverse.AegirProxyApp.AegirPoster", False),
         ("System/Library/PrivateFrameworks/WatchFacesWallpaperSupport.framework/PlugIns/ExtragalacticPoster.appex/ExtragalacticPoster", "ExtragalacticPoster.orig", "/usr/lib/libn71m_pridefix.dylib", "com.apple.WatchFacesWallpaperSupport.ExtragalacticPoster", False),
-        ("private/var/staged_system_apps/MobileNotes.app/MobileNotes", "MobileNotes.orig", "/usr/lib/libn71m_notesfix.dylib", "com.apple.mobilenotes", False),
-        ("Applications/MobileNotes.app/MobileNotes", "MobileNotes.orig", "/usr/lib/libn71m_notesfix.dylib", "com.apple.mobilenotes", False),
+        ("private/var/staged_system_apps/MobileNotes.app/MobileNotes", "MobileNotes.orig", "/usr/lib/libn71m_notesfix.dylib", "com.apple.mobilenotes", True),
+        ("Applications/MobileNotes.app/MobileNotes", "MobileNotes.orig", "/usr/lib/libn71m_notesfix.dylib", "com.apple.mobilenotes", True),
         ("System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd", "corespeechd.orig", "/usr/lib/libn71m_sirifix.dylib", "com.apple.corespeechd", False),
         ("System/Library/PrivateFrameworks/PhotosUIPrivate.framework/PlugIns/PhotosPosterProvider.appex/PhotosPosterProvider", "PhotosPosterProvider.orig", "/usr/lib/libn71m_photosposterfix.dylib", "com.apple.PhotosUIPrivate.PhotosPosterProvider", True),
     ]
