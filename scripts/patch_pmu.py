@@ -33,7 +33,7 @@ PHOTOS_POSTER_BID = "com.apple.PhotosUIPrivate.PhotosPosterProvider"
 PATCH_VERSIONS: dict[str, str] = {
     "pmu_kernel_dt": "2.3.1",
     "thermal_relief": "2.0",
-    "sshd_launcher": "7.1",
+    "sshd_launcher": "7.2",
     "sileo_dpkg_krw0": "1.0",
     "photos_poster_fix": "1.0",
     "notes_fix": "1.0",
@@ -414,7 +414,9 @@ def deploy_sshd_launcher_ssh(host: str, pw: str, opts: list[str], launcher_path:
         "chmod 755 /usr/local/libexec/ios16_sshd_launcher.new && "
         "chown 0:0 /usr/local/libexec/ios16_sshd_launcher.new && "
         "mv -f /usr/local/libexec/ios16_sshd_launcher.new /usr/local/libexec/ios16_sshd_launcher && "
-        "/usr/local/libexec/ios16_sshd_launcher --gmr-daemon",
+        "/usr/local/libexec/ios16_sshd_launcher --gmr-daemon && "
+        "if [ -x /var/jb/usr/libexec/ellekit/loader ] && [ ! -f /private/var/jb/.yigitzra1n_safe_mode ]; then "
+        "/usr/local/libexec/ios16_sshd_launcher --activate-ellekit || true; fi",
         timeout=25,
     )
     return r.returncode == 0

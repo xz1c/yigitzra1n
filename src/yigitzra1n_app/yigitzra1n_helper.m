@@ -216,6 +216,12 @@ static int run_tool(NSString *path, NSArray<NSString *> *args) {
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > STDERR_FILENO) close(dn);
+        }
         size_t n = args.count + 2;
         char **av = calloc(n, sizeof(char *));
         av[0] = (char *)path.UTF8String;
@@ -2362,6 +2368,20 @@ static int cmd_apply_ota_patch(NSString *zipPath, NSString *expectedSha, NSStrin
                     [fm removeItemAtPath:tmpDir error:nil];
                     print_json(@{@"ok": @NO, @"error": notesErr ?: @"Failed patching MobileNotes"});
                     return 1;
+                }
+            } else if ([act isEqualToString:@"activate_ellekit"]) {
+                if (access("/private/var/jb/.yigitzra1n_safe_mode", F_OK) != 0 &&
+                    access("/var/jb/usr/libexec/ellekit/loader", X_OK) == 0) {
+                    if (run_tool(@"/var/jb/usr/libexec/ellekit/loader", @[]) == 0) {
+                        int fd = open("/var/run/yigitzra1n_ellekit.loaded", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+                        if (fd >= 0) close(fd);
+                        NSString *ldDir = @"/var/jb/Library/LaunchDaemons";
+                        for (NSString *it in ([fm contentsOfDirectoryAtPath:ldDir error:nil] ?: @[])) {
+                            if ([it hasPrefix:@"."] || ![it hasSuffix:@".plist"]) continue;
+                            run_tool(@"/bin/launchctl", @[@"load", @"-w", [ldDir stringByAppendingPathComponent:it]]);
+                        }
+                        needsRespring = YES;
+                    }
                 }
             } else if ([act isEqualToString:@"reload_healthd"]) {
                 run_tool(@"/var/jb/usr/bin/killall", @[@"-9", @"Health", @"healthappd", @"healthd"]);

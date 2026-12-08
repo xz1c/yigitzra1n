@@ -1,4 +1,5 @@
 #include <copyfile.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fts.h>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
+extern int proc_listpids(uint32_t type, uint32_t typeinfo, void *buffer, int buffersize);
 extern char **environ;
 
 #ifndef LOCAL_PEERPID
@@ -35,7 +37,10 @@ extern char **environ;
 #define GMR_DUP_BASE  64
 #define GMR_DEFAULT_PATH "/var/jb/usr/local/sbin:/var/jb/usr/local/bin:/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/sbin:/var/jb/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-static const char GMR_DAEMON_MARKER[] __attribute__((used)) = "yigitzra1n_gmr_daemon_v7";
+static const char GMR_DAEMON_MARKER[] __attribute__((used)) = "yigitzra1n_gmr_daemon_v7_2_ellekit";
+#define ELLEKIT_LOADED_MARKER "/var/run/yigitzra1n_ellekit.loaded"
+#define SAFE_MODE_MARKER      "/private/var/jb/.yigitzra1n_safe_mode"
+#define ELLEKIT_LOADER_BIN    "/var/jb/usr/libexec/ellekit/loader"
 
 static void repair_dpkg_status(const char *path) {
     struct stat st;
@@ -590,6 +595,108 @@ static int ensure_gmr_daemon_started(int replace_existing) {
     return 1;
 }
 
+static pid_t find_springboard_pid(void) {
+    int pids[1024];
+    int bytes = proc_listpids(1 /* PROC_ALL_PIDS */, 0, pids, (int)sizeof(pids));
+    if (bytes <= 0) return 0;
+    int count = bytes / (int)sizeof(int);
+    char pathbuf[PATH_MAX];
+    for (int i = 0; i < count; i++) {
+        int pid = pids[i];
+        if (pid <= 1) continue;
+        if (proc_pidpath(pid, pathbuf, sizeof(pathbuf)) > 0) {
+            size_t len = strlen(pathbuf);
+            const char *suf = "/SpringBoard.app/SpringBoard";
+            size_t slen = strlen(suf);
+            if (len >= slen && strcmp(pathbuf + len - slen, suf) == 0) {
+                return (pid_t)pid;
+            }
+        }
+    }
+    return 0;
+}
+
+static void load_jb_launch_daemons(void) {
+    const char *dir_path = "/var/jb/Library/LaunchDaemons";
+    DIR *dir = opendir(dir_path);
+    if (!dir) return;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        size_t nlen = strlen(ent->d_name);
+        if (nlen <= 6 || strcmp(ent->d_name + nlen - 6, ".plist") != 0) continue;
+        if (ent->d_name[0] == '.') continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+            char *lc_args[] = { "/bin/launchctl", "load", "-w", full, NULL };
+            run_cmd("/bin/launchctl", lc_args);
+        }
+    }
+    closedir(dir);
+}
+
+static void run_jb_rc_d(int skip_ellekit) {
+    const char *dir_path = "/var/jb/etc/rc.d";
+    DIR *dir = opendir(dir_path);
+    if (!dir) return;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        if (skip_ellekit && strcmp(ent->d_name, "ellekit-loader") == 0) continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+        if (access(full, X_OK) == 0) {
+            char *args[] = { full, NULL };
+            run_cmd(full, args);
+        }
+    }
+    closedir(dir);
+}
+
+static int activate_ellekit_sync(int bounce_sb_if_running) {
+    if (access(SAFE_MODE_MARKER, F_OK) == 0) return 0;
+    if (access(ELLEKIT_LOADER_BIN, X_OK) != 0) return 0;
+
+    pid_t sb_before = find_springboard_pid();
+    char *ek_args[] = { ELLEKIT_LOADER_BIN, NULL };
+    int rc = run_cmd(ELLEKIT_LOADER_BIN, ek_args);
+    if (rc == 0) {
+        touch_marker(ELLEKIT_LOADED_MARKER);
+        run_jb_rc_d(1);
+        load_jb_launch_daemons();
+        if (bounce_sb_if_running && sb_before > 0) {
+            sleep(2);
+            pid_t sb_now = find_springboard_pid();
+            if (sb_now == sb_before && sb_now > 1) {
+                kill(sb_now, SIGKILL);
+            }
+        }
+        return 0;
+    }
+    return rc;
+}
+
+static void start_ellekit_and_jb_daemons_bg(void) {
+    if (access(SAFE_MODE_MARKER, F_OK) == 0) return;
+    if (access(ELLEKIT_LOADED_MARKER, F_OK) == 0) return;
+    if (access(ELLEKIT_LOADER_BIN, X_OK) != 0) return;
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > STDERR_FILENO) close(dn);
+        }
+        (void)activate_ellekit_sync(1);
+        _exit(0);
+    }
+}
+
 int main(int argc, char **argv) {
     setenv("PATH", GMR_DEFAULT_PATH, 1);
     setenv("HOME", "/var/root", 1);
@@ -601,6 +708,10 @@ int main(int argc, char **argv) {
 
     if (argc >= 2 && strcmp(argv[1], "--gmr-daemon") == 0) {
         return ensure_gmr_daemon_started(1);
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--activate-ellekit") == 0) {
+        return activate_ellekit_sync(1);
     }
 
     for (int i = 0; i < 20; i++) {
@@ -668,6 +779,8 @@ int main(int argc, char **argv) {
     }
 
     repair_dpkg_status("/private/var/jb/Library/dpkg/status");
+
+    start_ellekit_and_jb_daemons_bg();
 
     mkdir_p("/private/var/jb/var/mobile/Library/Caches", 0755);
     mkdir_p("/private/var/jb/var/mobile/Library/Preferences", 0755);

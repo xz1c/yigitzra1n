@@ -185,8 +185,8 @@ def main() -> None:
             {
                 "id": "sshd_launcher",
                 "version": pv["sshd_launcher"],
-                "title": "SSH & Boot Reapply Launcher",
-                "summary": "gmr v7 helper trust, dpkg self-heal & boot tweak reapply.",
+                "title": "SSH, Boot & ElleKit Tweak Launcher",
+                "summary": "gmr v7 helper trust, dpkg self-heal & automatic ElleKit tweak injection on boot (activates installed tweaks immediately).",
                 "requires_respring": False,
                 "requires_reboot": False,
                 "files": [
@@ -197,7 +197,7 @@ def main() -> None:
                         "sha256": sha256_file(ota_files["files/ios16_sshd_launcher"]),
                     }
                 ],
-                "actions": [],
+                "actions": ["activate_ellekit"],
             },
             {
                 "id": "sb_tweak",
