@@ -83,9 +83,31 @@ def build_extra_ota_binaries(root: Path, sdk: Path, clang: Path, out_dir: Path) 
     subprocess.run(["codesign", "-f", "-s", "-", str(photos_dylib)], check=True)
     os.chmod(photos_dylib, 0o755)
 
+    notes_dylib = out_dir / "libn71m_notesfix.dylib"
+    print("[+] Building libn71m_notesfix.dylib (arm64-apple-ios15.0)...")
+    subprocess.run(
+        [
+            str(clang),
+            "-isysroot", str(sdk),
+            "-target", "arm64-apple-ios15.0",
+            "-O2", "-Wall", "-Wextra",
+            "-dynamiclib", "-fobjc-arc",
+            "-framework", "Foundation",
+            "-Wl,-no_warn_inits",
+            "-install_name", "/usr/lib/libn71m_notesfix.dylib",
+            str(root / "src/libn71m_notesfix.m"),
+            "-o", str(notes_dylib),
+        ],
+        check=True,
+        env=env,
+    )
+    subprocess.run(["codesign", "-f", "-s", "-", str(notes_dylib)], check=True)
+    os.chmod(notes_dylib, 0o755)
+
     return {
         "sn2400_charger_daemon": charger_bin,
         "libn71m_photosposterfix.dylib": photos_dylib,
+        "libn71m_notesfix.dylib": notes_dylib,
     }
 
 
@@ -139,6 +161,7 @@ def main() -> None:
             "files/ios16_sshd_launcher": launcher_src,
             "files/libyigitzra1n_sb.dylib": sb_src,
             "files/libn71m_photosposterfix.dylib": extras["libn71m_photosposterfix.dylib"],
+            "files/libn71m_notesfix.dylib": extras["libn71m_notesfix.dylib"],
         }
 
         patches_list = [
@@ -162,8 +185,8 @@ def main() -> None:
             {
                 "id": "sshd_launcher",
                 "version": pv["sshd_launcher"],
-                "title": "SSH & Boot Reapply Launcher",
-                "summary": "gmr v7 helper trust, dpkg self-heal & boot tweak reapply.",
+                "title": "SSH, Boot & ElleKit Tweak Launcher",
+                "summary": "gmr v7 helper trust, dpkg self-heal & automatic ElleKit tweak injection on boot (activates installed tweaks immediately).",
                 "requires_respring": False,
                 "requires_reboot": False,
                 "files": [
@@ -174,7 +197,7 @@ def main() -> None:
                         "sha256": sha256_file(ota_files["files/ios16_sshd_launcher"]),
                     }
                 ],
-                "actions": [],
+                "actions": ["activate_ellekit"],
             },
             {
                 "id": "sb_tweak",
@@ -209,6 +232,23 @@ def main() -> None:
                     }
                 ],
                 "actions": ["kill_photos_poster"],
+            },
+            {
+                "id": "notes_fix",
+                "version": pv["notes_fix"],
+                "title": "Notes Crash Fix (Coherence)",
+                "summary": "Installs libn71m_notesfix.dylib and patches MobileNotes (including App Container copy) to prevent iCloud Coherence crashes.",
+                "requires_respring": False,
+                "requires_reboot": False,
+                "files": [
+                    {
+                        "src": "files/libn71m_notesfix.dylib",
+                        "dst": "/usr/lib/libn71m_notesfix.dylib",
+                        "mode": "0755",
+                        "sha256": sha256_file(ota_files["files/libn71m_notesfix.dylib"]),
+                    }
+                ],
+                "actions": ["patch_mobile_notes"],
             },
             {
                 "id": "thermal_relief",

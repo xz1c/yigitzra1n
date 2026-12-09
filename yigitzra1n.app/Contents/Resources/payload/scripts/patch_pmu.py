@@ -33,9 +33,10 @@ PHOTOS_POSTER_BID = "com.apple.PhotosUIPrivate.PhotosPosterProvider"
 PATCH_VERSIONS: dict[str, str] = {
     "pmu_kernel_dt": "2.3.1",
     "thermal_relief": "2.0",
-    "sshd_launcher": "7.1",
+    "sshd_launcher": "7.2",
     "sileo_dpkg_krw0": "1.0",
     "photos_poster_fix": "1.0",
+    "notes_fix": "1.0",
     "adhoc_sign_fix": "1.0",
     "sn2400_charger": "10.0",
     "health_support": "1.1",
@@ -413,7 +414,9 @@ def deploy_sshd_launcher_ssh(host: str, pw: str, opts: list[str], launcher_path:
         "chmod 755 /usr/local/libexec/ios16_sshd_launcher.new && "
         "chown 0:0 /usr/local/libexec/ios16_sshd_launcher.new && "
         "mv -f /usr/local/libexec/ios16_sshd_launcher.new /usr/local/libexec/ios16_sshd_launcher && "
-        "/usr/local/libexec/ios16_sshd_launcher --gmr-daemon",
+        "/usr/local/libexec/ios16_sshd_launcher --gmr-daemon && "
+        "if [ -x /var/jb/usr/libexec/ellekit/loader ] && [ ! -f /private/var/jb/.yigitzra1n_safe_mode ]; then "
+        "/usr/local/libexec/ios16_sshd_launcher --activate-ellekit || true; fi",
         timeout=25,
     )
     return r.returncode == 0
@@ -839,6 +842,79 @@ def apply_photos_poster_fix_ssh(
         return f"Installed {PHOTOS_POSTER_DYLIB} & weak-injected PhotosPosterProvider (backup at {PHOTOS_POSTER_BAK})"
     return f"Updated {PHOTOS_POSTER_DYLIB} (PhotosPosterProvider already weak-injected)"
 
+NOTES_DYLIB = "/usr/lib/libn71m_notesfix.dylib"
+NOTES_BID = "com.apple.mobilenotes"
+
+def apply_notes_fix_ssh(
+    host: str, pw: str, opts: list[str], root_dir: Path, dylib_path: Path
+) -> str:
+    ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true; mkdir -p /usr/lib /usr/local/share/backups", timeout=20)
+    if dylib_path.is_file():
+        scp_put(host, pw, opts, dylib_path, f"{NOTES_DYLIB}.new")
+        r_lib = ssh_run(
+            host,
+            pw,
+            opts,
+            f'chmod 755 "{NOTES_DYLIB}.new" && chown 0:0 "{NOTES_DYLIB}.new" && mv -f "{NOTES_DYLIB}.new" "{NOTES_DYLIB}"',
+            timeout=20,
+        )
+        if r_lib.returncode != 0:
+            raise RuntimeError(f"Failed installing {NOTES_DYLIB}: {r_lib.stderr.strip()}")
+    else:
+        r_chk = ssh_run(host, pw, opts, f'[ -f "{NOTES_DYLIB}" ]', timeout=15)
+        if r_chk.returncode != 0:
+            raise RuntimeError(f"Missing Notes fix dylib locally ({dylib_path}) and on device ({NOTES_DYLIB})")
+
+    r_bins = ssh_run(
+        host,
+        pw,
+        opts,
+        'for b in /Applications/MobileNotes.app/MobileNotes /private/var/containers/Bundle/Application/*/MobileNotes.app/MobileNotes; do '
+        '[ -f "$b" ] && echo "$b"; done',
+        timeout=15,
+    )
+    bins = [ln.strip() for ln in r_bins.stdout.splitlines() if ln.strip()]
+    if not bins:
+        return "Installed libn71m_notesfix.dylib (MobileNotes.app not present on device)"
+
+    ssh_run(host, pw, opts, "killall -9 MobileNotes 2>/dev/null || true", timeout=15)
+    patched_cnt = 0
+    for rbin in bins:
+        r_ref = ssh_run(
+            host,
+            pw,
+            opts,
+            f'grep -ao "libn71m_notesfix.dylib" "{rbin}" 2>/dev/null | head -n 1',
+            timeout=15,
+        )
+        bak_path = "/usr/local/share/backups/MobileNotes.orig" if rbin.startswith("/Applications/") else "/usr/local/share/backups/MobileNotes.container.orig"
+        owner_spec = "0:0" if rbin.startswith("/Applications/") else "_installd:_installd"
+        if "libn71m_notesfix.dylib" not in r_ref.stdout:
+            ssh_run(host, pw, opts, f'[ -f "{bak_path}" ] || cp -p "{rbin}" "{bak_path}"', timeout=20)
+            with tempfile.TemporaryDirectory(prefix="yg_notes_") as td_s:
+                td = Path(td_s)
+                bin_in = td / "MobileNotes"
+                bin_out = td / "MobileNotes.patched"
+                scp_get(host, pw, opts, rbin, bin_in)
+                inject_dylib(str(bin_in), NOTES_DYLIB, str(bin_out), weak=True)
+                _sign_injected_macho(root_dir, bin_in, bin_out, NOTES_BID, td)
+                scp_put(host, pw, opts, bin_out, f"{rbin}.new")
+            r_mv = ssh_run(
+                host,
+                pw,
+                opts,
+                f'chmod 755 "{rbin}.new" && chown {owner_spec} "{rbin}.new" && mv -f "{rbin}.new" "{rbin}"',
+                timeout=20,
+            )
+            if r_mv.returncode != 0:
+                raise RuntimeError(f"Failed replacing {rbin}: {r_mv.stderr.strip()}")
+            patched_cnt += 1
+
+    ssh_run(host, pw, opts, "killall -9 MobileNotes 2>/dev/null || true; sync", timeout=15)
+    if patched_cnt > 0:
+        return f"Patched {patched_cnt}/{len(bins)} MobileNotes binary(s) with weak libn71m_notesfix.dylib"
+    return f"All {len(bins)} MobileNotes binary(s) already weak-injected with libn71m_notesfix.dylib"
+
 def restore_photos_poster_fix_ssh(host: str, pw: str, opts: list[str]) -> bool:
     ssh_run(host, pw, opts, "mount -uw / 2>/dev/null || true", timeout=20)
     r = ssh_run(
@@ -972,6 +1048,7 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
     backup_root = root_dir / "build/backups"
     launcher_path = Path(args.launcher) if args.launcher else (root_dir / "build/bin/ios16_sshd_launcher")
     photos_dylib_path = Path(args.photos_dylib) if args.photos_dylib else (root_dir / "build/bin/libn71m_photosposterfix.dylib")
+    notes_dylib_path = Path(args.notes_dylib) if args.notes_dylib else (root_dir / "build/bin/libn71m_notesfix.dylib")
     charger_path = Path(args.charger_daemon) if args.charger_daemon else (root_dir / "build/bin/sn2400_charger_daemon")
 
     if args.restore:
@@ -1189,6 +1266,14 @@ def apply_pmu_patch(args: argparse.Namespace) -> None:
         else:
             skipped_names.append("photos_poster_fix")
 
+        if plan["notes_fix"][0]:
+            n_msg = apply_notes_fix_ssh(host, pw, opts, root_dir, notes_dylib_path)
+            print(f"  [+] notes_fix v{PATCH_VERSIONS['notes_fix']}: {n_msg}")
+            applied_names.append("notes_fix")
+            record_patch("notes_fix")
+        else:
+            skipped_names.append("notes_fix")
+
         if plan["adhoc_sign_fix"][0]:
             a_msg = apply_adhoc_sign_fix_ssh(host, pw, opts, root_dir)
             print(f"  [+] adhoc_sign_fix v{PATCH_VERSIONS['adhoc_sign_fix']}: {a_msg}")
@@ -1249,6 +1334,7 @@ def main() -> None:
     ap.add_argument("--dt-n71ap", default="")
     ap.add_argument("--launcher", default="")
     ap.add_argument("--photos-dylib", default="")
+    ap.add_argument("--notes-dylib", default="")
     ap.add_argument("--charger-daemon", default="")
     ap.add_argument("--ipsw-dir", default="")
     ap.add_argument("--host", default="127.0.0.1")

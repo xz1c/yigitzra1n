@@ -5,6 +5,12 @@
   let wsStatus = null;
   let devStatus = null;
   let logLines = [];
+  let liveLine = null;
+  let activeRunId = 0;
+  let consoleFollow = true;
+  let consoleScrollRaf = 0;
+  let lastConsoleScrollTop = 0;
+  let lastAutoScrollAt = 0;
   let chatItems = [];
   let lastChatSig = "";
   let msgPollTimer = null;
@@ -374,11 +380,44 @@
 
   dfuResetBtn.addEventListener("click", resetDfuUI);
 
+  const consoleOut = document.getElementById("console-out");
+  const scrollConsoleToBottom = () => {
+    lastAutoScrollAt = performance.now();
+    consoleOut.scrollTop = consoleOut.scrollHeight;
+    lastConsoleScrollTop = consoleOut.scrollTop;
+  };
+  consoleOut.addEventListener("scroll", () => {
+    const st = consoleOut.scrollTop;
+    const gap = consoleOut.scrollHeight - st - consoleOut.clientHeight;
+    if (gap <= 24) {
+      consoleFollow = true;
+    } else if (st < lastConsoleScrollTop - 2 || (performance.now() - lastAutoScrollAt > 120)) {
+      consoleFollow = false;
+    }
+    lastConsoleScrollTop = st;
+  }, { passive: true });
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (consoleFollow) scrollConsoleToBottom();
+    }).observe(consoleOut);
+  }
+
+  const getAllConsoleText = () => {
+    if (liveLine === null) return logLines.join("\n");
+    return logLines.length ? `${logLines.join("\n")}\n${liveLine}` : liveLine;
+  };
+
   const renderConsole = () => {
-    const out = document.getElementById("console-out");
-    const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 60;
-    out.textContent = logLines.join("\n");
-    if (atBottom) out.scrollTop = out.scrollHeight;
+    consoleOut.textContent = getAllConsoleText();
+    if (consoleFollow) {
+      scrollConsoleToBottom();
+      if (!consoleScrollRaf) {
+        consoleScrollRaf = requestAnimationFrame(() => {
+          consoleScrollRaf = 0;
+          if (consoleFollow) scrollConsoleToBottom();
+        });
+      }
+    }
   };
 
   const syncRunUI = () => {
@@ -390,16 +429,23 @@
 
   const startRun = async (command, args = []) => {
     if (runningCmd) return;
+    const prevLines = logLines;
+    const prevLive = liveLine;
+    logLines = [`$ yigitzra1n ${command} ${args.join(" ")}`.trim()];
+    liveLine = null;
+    consoleFollow = true;
+    renderConsole();
     const r = await api("/api/run", {
       method: "POST",
       body: JSON.stringify({ command, args }),
     });
     if (!r.ok) {
+      logLines = prevLines;
+      liveLine = prevLive;
+      renderConsole();
       alert(r.data.error || "Could not start command");
       return;
     }
-    logLines = [`$ yigitzra1n ${command} ${args.join(" ")}`.trim()];
-    renderConsole();
     runningCmd = command;
     document.getElementById("con-status").textContent = `Running: yigitzra1n ${command}`;
     syncRunUI();
@@ -449,11 +495,13 @@
 
   document.getElementById("con-clear-btn").addEventListener("click", () => {
     logLines = [];
+    liveLine = null;
+    consoleFollow = true;
     renderConsole();
   });
   document.getElementById("con-copy-btn").addEventListener("click", async (e) => {
     try {
-      await navigator.clipboard.writeText(logLines.join("\n"));
+      await navigator.clipboard.writeText(getAllConsoleText());
       const b = e.currentTarget;
       b.textContent = "Copied";
       setTimeout(() => { b.textContent = "Copy"; }, 1200);
@@ -798,21 +846,43 @@
     es.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
-      if (msg.type === "log") {
-        if (msg.replace && logLines.length > 0) {
+      if (msg.type === "sync") {
+        if (Array.isArray(msg.lines)) {
+          activeRunId = msg.run_id || activeRunId;
+          logLines = msg.lines.slice(-1500);
+          liveLine = typeof msg.live === "string" ? msg.live : null;
+          renderConsole();
+        }
+      } else if (msg.type === "log") {
+        if (msg.partial) {
+          liveLine = msg.line;
+        } else if (msg.replace && logLines.length > 0) {
           logLines[logLines.length - 1] = msg.line;
         } else {
+          liveLine = null;
           logLines.push(msg.line);
           if (logLines.length > 1500) logLines = logLines.slice(-1000);
         }
         renderConsole();
         parseScriptLineForDfu(msg.line);
       } else if (msg.type === "started") {
+        if (msg.run_id && msg.run_id !== activeRunId) {
+          activeRunId = msg.run_id;
+          logLines = msg.banner ? [msg.banner] : [];
+          liveLine = null;
+          consoleFollow = true;
+          renderConsole();
+        }
         runningCmd = msg.command;
         document.getElementById("con-status").textContent = `Running: yigitzra1n ${runningCmd}`;
         dfuSyncState.textContent = `Attached: yigitzra1n ${runningCmd}`;
         syncRunUI();
       } else if (msg.type === "finished") {
+        if (liveLine !== null && liveLine !== "") {
+          logLines.push(liveLine);
+        }
+        liveLine = null;
+        renderConsole();
         runningCmd = "";
         scriptWaitingDfu = false;
         scriptInDfuCountdown = false;

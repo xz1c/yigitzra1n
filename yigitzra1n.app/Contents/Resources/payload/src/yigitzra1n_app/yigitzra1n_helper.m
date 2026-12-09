@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <fts.h>
 #include <limits.h>
+#include <mach-o/loader.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdint.h>
@@ -215,6 +216,12 @@ static int run_tool(NSString *path, NSArray<NSString *> *args) {
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > STDERR_FILENO) close(dn);
+        }
         size_t n = args.count + 2;
         char **av = calloc(n, sizeof(char *));
         av[0] = (char *)path.UTF8String;
@@ -1841,6 +1848,352 @@ static NSInteger compare_dot_versions(NSString *a, NSString *b) {
     return 0;
 }
 
+static uint32_t yg_read_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static void yg_write_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24) & 0xFF);
+    p[1] = (uint8_t)((v >> 16) & 0xFF);
+    p[2] = (uint8_t)((v >> 8) & 0xFF);
+    p[3] = (uint8_t)(v & 0xFF);
+}
+
+static void yg_write_be64(uint8_t *p, uint64_t v) {
+    yg_write_be32(p, (uint32_t)(v >> 32));
+    yg_write_be32(p + 4, (uint32_t)(v & 0xFFFFFFFFULL));
+}
+
+static BOOL inject_weak_dylib_and_adhoc_sign(NSString *binPath,
+                                             NSString *dylibPath,
+                                             NSString *defaultIdent,
+                                             NSString *backupPath,
+                                             NSString **errOut) {
+    struct stat st;
+    if (stat(binPath.UTF8String, &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (errOut) *errOut = [NSString stringWithFormat:@"Binary not found: %@", binPath];
+        return NO;
+    }
+
+    NSMutableData *data = [NSMutableData dataWithContentsOfFile:binPath];
+    if (!data || data.length < sizeof(struct mach_header_64)) {
+        if (errOut) *errOut = [NSString stringWithFormat:@"Failed reading Mach-O: %@", binPath];
+        return NO;
+    }
+
+    uint8_t *bytes = (uint8_t *)data.mutableBytes;
+    struct mach_header_64 *mh = (struct mach_header_64 *)bytes;
+    if (mh->magic != MH_MAGIC_64) {
+        if (errOut) *errOut = [NSString stringWithFormat:@"Not a 64-bit Mach-O: %@", binPath];
+        return NO;
+    }
+
+    uint32_t hdrSize = sizeof(struct mach_header_64);
+    uint32_t ncmds = mh->ncmds;
+    uint32_t sizeofcmds = mh->sizeofcmds;
+    if ((uint64_t)hdrSize + sizeofcmds > data.length) {
+        if (errOut) *errOut = @"Corrupt Mach-O load commands";
+        return NO;
+    }
+
+    const char *dylibCStr = dylibPath.UTF8String;
+    size_t dylibLen = strlen(dylibCStr);
+    BOOL hasDylib = (memmem(bytes + hdrSize, sizeofcmds, dylibCStr, dylibLen) != NULL);
+
+    uint32_t minSecOff = (uint32_t)data.length;
+    uint64_t textFileSize = 0;
+    uint32_t linkeditLcOff = 0;
+    uint32_t csLcOff = 0;
+    uint32_t origCsOff = 0;
+    uint32_t origCsSize = 0;
+
+    uint32_t off = hdrSize;
+    for (uint32_t i = 0; i < ncmds; i++) {
+        if (off + sizeof(struct load_command) > hdrSize + sizeofcmds) break;
+        struct load_command *lc = (struct load_command *)(bytes + off);
+        if (lc->cmdsize < sizeof(struct load_command) || off + lc->cmdsize > hdrSize + sizeofcmds) break;
+        if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
+            struct segment_command_64 *seg = (struct segment_command_64 *)(bytes + off);
+            if (strncmp(seg->segname, "__TEXT", 16) == 0) {
+                textFileSize = seg->filesize;
+            } else if (strncmp(seg->segname, "__LINKEDIT", 16) == 0) {
+                linkeditLcOff = off;
+            }
+            uint32_t secStart = off + (uint32_t)sizeof(struct segment_command_64);
+            for (uint32_t s = 0; s < seg->nsects; s++) {
+                uint32_t sOff = secStart + s * (uint32_t)sizeof(struct section_64);
+                if (sOff + sizeof(struct section_64) > off + lc->cmdsize) break;
+                struct section_64 *sec = (struct section_64 *)(bytes + sOff);
+                if (sec->offset > 0 && sec->offset < minSecOff) {
+                    minSecOff = sec->offset;
+                }
+            }
+        } else if (lc->cmd == LC_CODE_SIGNATURE && lc->cmdsize >= sizeof(struct linkedit_data_command)) {
+            struct linkedit_data_command *cs = (struct linkedit_data_command *)(bytes + off);
+            csLcOff = off;
+            origCsOff = cs->dataoff;
+            origCsSize = cs->datasize;
+        }
+        off += lc->cmdsize;
+    }
+
+    if (linkeditLcOff == 0) {
+        if (errOut) *errOut = @"Missing __LINKEDIT segment";
+        return NO;
+    }
+
+    NSString *identStr = defaultIdent;
+    NSData *xmlEntBlob = nil;
+    NSData *derEntBlob = nil;
+    BOOL existingAdhoc = NO;
+
+    if (origCsOff > 0 && origCsSize >= 12 && (uint64_t)origCsOff + origCsSize <= data.length) {
+        const uint8_t *sb = bytes + origCsOff;
+        if (yg_read_be32(sb) == 0xFADE0CC0U) {
+            uint32_t count = yg_read_be32(sb + 8);
+            for (uint32_t i = 0; i < count && (12 + (i + 1) * 8) <= origCsSize; i++) {
+                uint32_t stype = yg_read_be32(sb + 12 + i * 8);
+                uint32_t boff = yg_read_be32(sb + 12 + i * 8 + 4);
+                if (boff + 8 > origCsSize) continue;
+                uint32_t bmagic = yg_read_be32(sb + boff);
+                uint32_t blen = yg_read_be32(sb + boff + 4);
+                if (blen < 8 || boff + blen > origCsSize) continue;
+                if (stype == 0 && bmagic == 0xFADE0C02U && blen >= 24) {
+                    uint32_t cflags = yg_read_be32(sb + boff + 12);
+                    existingAdhoc = ((cflags & 0x2U) != 0);
+                    uint32_t ioff = yg_read_be32(sb + boff + 20);
+                    if (ioff > 0 && ioff < blen) {
+                        const char *idPtr = (const char *)(sb + boff + ioff);
+                        size_t maxLen = blen - ioff;
+                        size_t n = strnlen(idPtr, maxLen);
+                        if (n > 0 && n < maxLen) {
+                            NSString *parsed = [[NSString alloc] initWithBytes:idPtr length:n encoding:NSUTF8StringEncoding];
+                            if (parsed.length) identStr = parsed;
+                        }
+                    }
+                } else if (stype == 5 && bmagic == 0xFADE7171U) {
+                    xmlEntBlob = [NSData dataWithBytes:(sb + boff) length:blen];
+                } else if (stype == 7 && bmagic == 0xFADE7172U) {
+                    derEntBlob = [NSData dataWithBytes:(sb + boff) length:blen];
+                }
+            }
+        }
+    }
+
+    if (hasDylib && existingAdhoc) {
+        return YES;
+    }
+
+    if (backupPath.length) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:backupPath]) {
+            [fm createDirectoryAtPath:[backupPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+            [fm copyItemAtPath:binPath toPath:backupPath error:nil];
+        }
+    }
+
+    // 1. Inject LC_LOAD_WEAK_DYLIB if missing
+    if (!hasDylib) {
+        uint32_t lcSize = (uint32_t)((sizeof(struct dylib_command) + dylibLen + 1 + 7) & ~7ULL);
+        uint32_t endCmds = hdrSize + sizeofcmds;
+        if (minSecOff < endCmds || (minSecOff - endCmds) < lcSize) {
+            if (errOut) *errOut = @"Insufficient Mach-O header padding for dylib injection";
+            return NO;
+        }
+        struct dylib_command dc;
+        memset(&dc, 0, sizeof(dc));
+        dc.cmd = LC_LOAD_WEAK_DYLIB;
+        dc.cmdsize = lcSize;
+        dc.dylib.name.offset = sizeof(struct dylib_command);
+        dc.dylib.timestamp = 2;
+        dc.dylib.current_version = 0x10000;
+        dc.dylib.compatibility_version = 0x10000;
+        memset(bytes + endCmds, 0, lcSize);
+        memcpy(bytes + endCmds, &dc, sizeof(dc));
+        memcpy(bytes + endCmds + sizeof(struct dylib_command), dylibCStr, dylibLen + 1);
+        ncmds += 1;
+        sizeofcmds += lcSize;
+        mh->ncmds = ncmds;
+        mh->sizeofcmds = sizeofcmds;
+    }
+
+    // 2. Ensure LC_CODE_SIGNATURE exists
+    if (csLcOff == 0) {
+        uint32_t lcSize = (uint32_t)sizeof(struct linkedit_data_command);
+        uint32_t endCmds = hdrSize + sizeofcmds;
+        if (minSecOff < endCmds || (minSecOff - endCmds) < lcSize) {
+            if (errOut) *errOut = @"Insufficient Mach-O header padding for LC_CODE_SIGNATURE";
+            return NO;
+        }
+        struct linkedit_data_command cs;
+        memset(&cs, 0, sizeof(cs));
+        cs.cmd = LC_CODE_SIGNATURE;
+        cs.cmdsize = lcSize;
+        memcpy(bytes + endCmds, &cs, sizeof(cs));
+        csLcOff = endCmds;
+        ncmds += 1;
+        sizeofcmds += lcSize;
+        mh->ncmds = ncmds;
+        mh->sizeofcmds = sizeofcmds;
+    }
+
+    // 3. Strip previous signature and align codeLimit to 16 bytes
+    uint32_t codeLimit = (origCsOff > 0 && origCsOff <= data.length) ? origCsOff : (uint32_t)data.length;
+    uint32_t alignedCodeLimit = (codeLimit + 15U) & ~15U;
+    [data setLength:codeLimit];
+    if (alignedCodeLimit > codeLimit) {
+        uint8_t zeros[16] = {0};
+        [data appendBytes:zeros length:(alignedCodeLimit - codeLimit)];
+    }
+    codeLimit = alignedCodeLimit;
+
+    // 4. Compute CodeDirectory + SuperBlob sizes BEFORE hashing page 0
+    const char *idCStr = identStr.UTF8String;
+    uint32_t idLen = (uint32_t)(strlen(idCStr) + 1);
+    uint32_t nSpecialSlots = derEntBlob ? 7U : (xmlEntBlob ? 5U : 0U);
+    uint32_t nCodeSlots = (codeLimit + 4095U) / 4096U;
+    uint32_t cdHeaderLen = 88U; // CodeDirectory version 0x20400
+    uint32_t cdHashOffset = cdHeaderLen + idLen + nSpecialSlots * 32U;
+    uint32_t cdLen = cdHashOffset + nCodeSlots * 32U;
+
+    uint32_t blobCount = 1U + (xmlEntBlob ? 1U : 0U) + (derEntBlob ? 1U : 0U);
+    uint32_t sbHeaderLen = 12U + blobCount * 8U;
+    uint32_t superBlobLen = sbHeaderLen + cdLen + (uint32_t)xmlEntBlob.length + (uint32_t)derEntBlob.length;
+
+    // 5. Update __LINKEDIT and LC_CODE_SIGNATURE BEFORE page hashing
+    bytes = (uint8_t *)data.mutableBytes;
+    struct segment_command_64 *linkedit = (struct segment_command_64 *)(bytes + linkeditLcOff);
+    struct linkedit_data_command *csLc = (struct linkedit_data_command *)(bytes + csLcOff);
+    csLc->dataoff = codeLimit;
+    csLc->datasize = superBlobLen;
+    uint64_t newLinkFileSize = ((uint64_t)codeLimit + superBlobLen) - linkedit->fileoff;
+    linkedit->filesize = newLinkFileSize;
+    uint64_t newLinkVmSize = (newLinkFileSize + 0x3FFFULL) & ~0x3FFFULL;
+    if (newLinkVmSize > linkedit->vmsize) {
+        linkedit->vmsize = newLinkVmSize;
+    }
+
+    // 6. Build ad-hoc SuperBlob (CS_ADHOC = 0x2, SHA-256)
+    NSMutableData *sbData = [NSMutableData dataWithLength:superBlobLen];
+    uint8_t *sb = (uint8_t *)sbData.mutableBytes;
+    yg_write_be32(sb + 0, 0xFADE0CC0U);
+    yg_write_be32(sb + 4, superBlobLen);
+    yg_write_be32(sb + 8, blobCount);
+
+    uint32_t idx = 0;
+    uint32_t curBlobOff = sbHeaderLen;
+    // Slot 0: CodeDirectory
+    yg_write_be32(sb + 12 + idx * 8, 0U);
+    yg_write_be32(sb + 12 + idx * 8 + 4, curBlobOff);
+    uint32_t cdOffInSb = curBlobOff;
+    curBlobOff += cdLen;
+    idx++;
+
+    uint32_t xmlOffInSb = 0;
+    if (xmlEntBlob) {
+        yg_write_be32(sb + 12 + idx * 8, 5U);
+        yg_write_be32(sb + 12 + idx * 8 + 4, curBlobOff);
+        xmlOffInSb = curBlobOff;
+        curBlobOff += (uint32_t)xmlEntBlob.length;
+        idx++;
+    }
+    uint32_t derOffInSb = 0;
+    if (derEntBlob) {
+        yg_write_be32(sb + 12 + idx * 8, 7U);
+        yg_write_be32(sb + 12 + idx * 8 + 4, curBlobOff);
+        derOffInSb = curBlobOff;
+        curBlobOff += (uint32_t)derEntBlob.length;
+        idx++;
+    }
+
+    uint8_t *cd = sb + cdOffInSb;
+    yg_write_be32(cd + 0, 0xFADE0C02U);   // CSMAGIC_CODEDIRECTORY
+    yg_write_be32(cd + 4, cdLen);
+    yg_write_be32(cd + 8, 0x00020400U);   // version 2.4 (execSeg)
+    yg_write_be32(cd + 12, 0x00000002U);  // CS_ADHOC
+    yg_write_be32(cd + 16, cdHashOffset);
+    yg_write_be32(cd + 20, cdHeaderLen);  // identOffset
+    yg_write_be32(cd + 24, nSpecialSlots);
+    yg_write_be32(cd + 28, nCodeSlots);
+    yg_write_be32(cd + 32, codeLimit);
+    cd[36] = 32;  // SHA-256 hashSize
+    cd[37] = 2;   // CS_HASHTYPE_SHA256
+    cd[38] = 0;   // platform
+    cd[39] = 12;  // 2^12 = 4096 pageSize
+    yg_write_be32(cd + 40, 0);
+    yg_write_be32(cd + 44, 0);
+    yg_write_be32(cd + 48, 0);
+    yg_write_be32(cd + 52, 0);
+    yg_write_be64(cd + 56, 0);
+    yg_write_be64(cd + 64, 0);
+    yg_write_be64(cd + 72, textFileSize);
+    yg_write_be64(cd + 80, 1ULL); // CS_EXECSEG_MAIN_BINARY
+    memcpy(cd + cdHeaderLen, idCStr, idLen);
+
+    if (xmlEntBlob) {
+        memcpy(sb + xmlOffInSb, xmlEntBlob.bytes, xmlEntBlob.length);
+        CC_SHA256(xmlEntBlob.bytes, (CC_LONG)xmlEntBlob.length, cd + cdHashOffset - 5U * 32U);
+    }
+    if (derEntBlob) {
+        memcpy(sb + derOffInSb, derEntBlob.bytes, derEntBlob.length);
+        CC_SHA256(derEntBlob.bytes, (CC_LONG)derEntBlob.length, cd + cdHashOffset - 7U * 32U);
+    }
+
+    for (uint32_t p = 0; p < nCodeSlots; p++) {
+        uint32_t pOff = p * 4096U;
+        uint32_t chunk = (codeLimit - pOff > 4096U) ? 4096U : (codeLimit - pOff);
+        CC_SHA256(bytes + pOff, (CC_LONG)chunk, cd + cdHashOffset + p * 32U);
+    }
+
+    [data appendData:sbData];
+
+    // 7. Atomically install preserving original uid/gid & 0755 permissions
+    NSString *tmpPath = [binPath stringByAppendingString:@".ygpatch"];
+    if (![data writeToFile:tmpPath atomically:NO]) {
+        if (errOut) *errOut = [NSString stringWithFormat:@"Failed writing %@", tmpPath];
+        return NO;
+    }
+    chown(tmpPath.UTF8String, st.st_uid, st.st_gid);
+    chmod(tmpPath.UTF8String, 0755);
+    if (rename(tmpPath.UTF8String, binPath.UTF8String) != 0) {
+        unlink(tmpPath.UTF8String);
+        if (errOut) *errOut = [NSString stringWithFormat:@"Failed replacing %@ (errno=%d)", binPath, errno];
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL patch_all_mobile_notes_binaries(NSString **errOut) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *targets = [NSMutableArray array];
+    if ([fm fileExistsAtPath:@"/Applications/MobileNotes.app/MobileNotes"]) {
+        [targets addObject:@"/Applications/MobileNotes.app/MobileNotes"];
+    }
+    NSString *appsRoot = @"/private/var/containers/Bundle/Application";
+    for (NSString *uuid in ([fm contentsOfDirectoryAtPath:appsRoot error:nil] ?: @[])) {
+        NSString *cand = [[appsRoot stringByAppendingPathComponent:uuid] stringByAppendingPathComponent:@"MobileNotes.app/MobileNotes"];
+        if ([fm fileExistsAtPath:cand]) {
+            [targets addObject:cand];
+        }
+    }
+    if (targets.count == 0) {
+        return YES; // Notes app not installed
+    }
+    run_tool(@"/var/jb/usr/bin/killall", @[@"-9", @"MobileNotes"]);
+    for (NSString *binPath in targets) {
+        NSString *bak = [binPath hasPrefix:@"/Applications/"]
+            ? @"/usr/local/share/backups/MobileNotes.orig"
+            : @"/usr/local/share/backups/MobileNotes.container.orig";
+        NSString *pErr = nil;
+        if (!inject_weak_dylib_and_adhoc_sign(binPath, @"/usr/lib/libn71m_notesfix.dylib", @"com.apple.mobilenotes", bak, &pErr)) {
+            if (errOut) *errOut = pErr ?: @"Failed patching MobileNotes";
+            return NO;
+        }
+    }
+    run_tool(@"/var/jb/usr/bin/killall", @[@"-9", @"MobileNotes"]);
+    return YES;
+}
+
 static BOOL is_allowed_ota_dst(NSString *dst) {
     if (!dst.length || ![dst hasPrefix:@"/"] || [dst containsString:@".."]) return NO;
     NSArray<NSString *> *prefixes = @[
@@ -2008,6 +2361,27 @@ static int cmd_apply_ota_patch(NSString *zipPath, NSString *expectedSha, NSStrin
                 }
                 if (access("/var/jb/usr/bin/dpkg", X_OK) == 0) {
                     run_tool(@"/var/jb/usr/bin/dpkg", @[@"--configure", @"-a"]);
+                }
+            } else if ([act isEqualToString:@"patch_mobile_notes"]) {
+                NSString *notesErr = nil;
+                if (!patch_all_mobile_notes_binaries(&notesErr)) {
+                    [fm removeItemAtPath:tmpDir error:nil];
+                    print_json(@{@"ok": @NO, @"error": notesErr ?: @"Failed patching MobileNotes"});
+                    return 1;
+                }
+            } else if ([act isEqualToString:@"activate_ellekit"]) {
+                if (access("/private/var/jb/.yigitzra1n_safe_mode", F_OK) != 0 &&
+                    access("/var/jb/usr/libexec/ellekit/loader", X_OK) == 0) {
+                    if (run_tool(@"/var/jb/usr/libexec/ellekit/loader", @[]) == 0) {
+                        int fd = open("/var/run/yigitzra1n_ellekit.loaded", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+                        if (fd >= 0) close(fd);
+                        NSString *ldDir = @"/var/jb/Library/LaunchDaemons";
+                        for (NSString *it in ([fm contentsOfDirectoryAtPath:ldDir error:nil] ?: @[])) {
+                            if ([it hasPrefix:@"."] || ![it hasSuffix:@".plist"]) continue;
+                            run_tool(@"/bin/launchctl", @[@"load", @"-w", [ldDir stringByAppendingPathComponent:it]]);
+                        }
+                        needsRespring = YES;
+                    }
                 }
             } else if ([act isEqualToString:@"reload_healthd"]) {
                 run_tool(@"/var/jb/usr/bin/killall", @[@"-9", @"Health", @"healthappd", @"healthd"]);

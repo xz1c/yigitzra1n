@@ -541,7 +541,7 @@ if [[ -n "$IP8_APP" ]]; then
   extract_zip_entry "$IPSW_IP8" "$IP8_APP" "$TMP_WORK/dmgs/ip8_app.dmg" "iPhone 8 Cryptex AppOS ($IP8_APP)"
   hdiutil attach -readonly -noverify -noautoopen -nobrowse -mountpoint "$MNT_IP8_APP" "$TMP_WORK/dmgs/ip8_app.dmg" >/dev/null
 fi
-for app in MobilePhone.app FTMInternal-4.app Passbook.app Calculator.app Compass.app Health.app; do
+for app in MobilePhone.app FTMInternal-4.app Passbook.app Calculator.app Compass.app Health.app MobileNotes.app; do
   for app_dir in "$MNT_IP8/Applications" "$MNT_IP8/var/staged_system_apps" "$MNT_IP8_APP/Applications"; do
     if [[ -d "$app_dir/$app" ]]; then
       copy_if_exists "$app_dir/$app" "$MNT_R16/Applications/$app"
@@ -549,6 +549,9 @@ for app in MobilePhone.app FTMInternal-4.app Passbook.app Calculator.app Compass
     fi
   done
 done
+if [[ -d "$MNT_R16/Applications/MobileNotes.app" ]]; then
+  rm -rf "$MNT_R16/var/staged_system_apps/MobileNotes.app" "$MNT_R16/private/var/staged_system_apps/MobileNotes.app"
+fi
 
 copy_if_exists "$MNT_IP8/System/Library/CoreServices/AegirProxyApp.app" "$MNT_R16/System/Library/CoreServices/AegirProxyApp.app"
 if [[ -d "$MNT_IP8/System/Library/PrivateFrameworks/NanoUniverse.framework" ]]; then
@@ -870,8 +873,8 @@ patch_offline_macho "$MNT_R16/usr/libexec/tipsd" "tipsd.orig" "/usr/lib/libn71m_
 patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/PridePoster.framework/PlugIns/PridePosterExtension.appex/PridePosterExtension" "PridePosterExtension.orig" "/usr/lib/libn71m_pridefix.dylib" "com.apple.PridePoster.PridePosterExtension"
 patch_offline_macho "$MNT_R16/System/Library/CoreServices/AegirProxyApp.app/PlugIns/AegirPoster.appex/AegirPoster" "AegirPoster.orig" "/usr/lib/libn71m_pridefix.dylib" "com.apple.NanoUniverse.AegirProxyApp.AegirPoster"
 patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/WatchFacesWallpaperSupport.framework/PlugIns/ExtragalacticPoster.appex/ExtragalacticPoster" "ExtragalacticPoster.orig" "/usr/lib/libn71m_pridefix.dylib" "com.apple.WatchFacesWallpaperSupport.ExtragalacticPoster"
-patch_offline_macho "$MNT_R16/var/staged_system_apps/MobileNotes.app/MobileNotes" "MobileNotes.orig" "/usr/lib/libn71m_notesfix.dylib" "com.apple.mobilenotes"
-patch_offline_macho "$MNT_R16/Applications/MobileNotes.app/MobileNotes" "MobileNotes.orig" "/usr/lib/libn71m_notesfix.dylib" "com.apple.mobilenotes"
+patch_offline_macho "$MNT_R16/var/staged_system_apps/MobileNotes.app/MobileNotes" "MobileNotes.orig" "/usr/lib/libn71m_notesfix.dylib" "com.apple.mobilenotes" "--weak"
+patch_offline_macho "$MNT_R16/Applications/MobileNotes.app/MobileNotes" "MobileNotes.orig" "/usr/lib/libn71m_notesfix.dylib" "com.apple.mobilenotes" "--weak"
 patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd" "corespeechd.orig" "/usr/lib/libn71m_sirifix.dylib" "com.apple.corespeechd"
 patch_offline_macho "$MNT_R16/System/Library/PrivateFrameworks/PhotosUIPrivate.framework/PlugIns/PhotosPosterProvider.appex/PhotosPosterProvider" "PhotosPosterProvider.orig" "/usr/lib/libn71m_photosposterfix.dylib" "com.apple.PhotosUIPrivate.PhotosPosterProvider" "--weak"
 if [[ -f "$MNT_R16/usr/lib/libyigitzra1n_sb.dylib" ]]; then

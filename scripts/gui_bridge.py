@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import codecs
 import errno
+import fcntl
 import hashlib
 import json
 import mimetypes
@@ -17,9 +19,11 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import urllib.error
@@ -29,6 +33,59 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][A-Za-z0-9]")
+
+
+def _consume_ansi(text: str, pending_esc: str) -> tuple[str, str]:
+    """Strip ANSI CSI/OSC/charset sequences cleanly even when split across read chunks."""
+    s = pending_esc + text
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch != "\x1b":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            return "".join(out), s[i:]
+        nxt = s[i + 1]
+        if nxt == "[":
+            j = i + 2
+            while j < n and (0x20 <= ord(s[j]) <= 0x3F):
+                j += 1
+            if j >= n:
+                if n - i < 32:
+                    return "".join(out), s[i:]
+                i += 2
+                continue
+            i = j + 1
+            continue
+        if nxt == "]":
+            j = i + 2
+            found = False
+            while j < n:
+                if s[j] == "\x07":
+                    i = j + 1
+                    found = True
+                    break
+                if s[j] == "\x1b" and j + 1 < n and s[j + 1] == "\\":
+                    i = j + 2
+                    found = True
+                    break
+                j += 1
+            if not found:
+                if n - i < 256:
+                    return "".join(out), s[i:]
+                i += 2
+            continue
+        if nxt in "()":
+            if i + 2 >= n:
+                return "".join(out), s[i:]
+            i += 3
+            continue
+        i += 2
+    return "".join(out), ""
 TELEMETRY_EVENT_URL = os.environ.get("YIGITZRA1N_TELEMETRY_URL", "https://telemetry.yigitz.com/v1/event")
 TELEMETRY_MSG_URL = os.environ.get("YIGITZRA1N_MESSAGE_URL", "https://telemetry.yigitz.com/v1/message")
 TELEMETRY_MSGS_URL = os.environ.get("YIGITZRA1N_MESSAGES_URL", "https://telemetry.yigitz.com/v1/messages")
@@ -446,6 +503,7 @@ class BridgeState:
         self.running_cmd: str = ""
         self.run_id: int = 0
         self.log_lines: list[dict] = []
+        self.live_line: dict | None = None
         self.sse_clients: list[queue.Queue] = []
         self.askpass_event = threading.Event()
         self.askpass_lock = threading.Lock()
@@ -499,9 +557,15 @@ class BridgeState:
         payload = {"type": event_type, "ts": int(time.time()), **data}
         with self.lock:
             if event_type == "log":
-                self.log_lines.append(payload)
-                if len(self.log_lines) > 1500:
-                    self.log_lines = self.log_lines[-1000:]
+                if payload.get("partial"):
+                    self.live_line = payload
+                else:
+                    self.live_line = None
+                    self.log_lines.append(payload)
+                    if len(self.log_lines) > 1500:
+                        self.log_lines = self.log_lines[-1000:]
+            elif event_type in ("started", "finished"):
+                self.live_line = None
             dead = []
             for q in self.sse_clients:
                 try:
@@ -515,13 +579,21 @@ class BridgeState:
     def start_command(self, cmd: str, extra_args: list[str]) -> tuple[bool, str]:
         if cmd not in ALLOWED_CMDS:
             return False, f"Command not allowed: {cmd}"
+        cmd_banner = f"$ yigitzra1n {cmd} {' '.join(extra_args)}".strip()
         with self.lock:
             if self.proc is not None and self.proc.poll() is None:
                 return False, f"Already running: {self.running_cmd}"
             self.run_id += 1
             cur_id = self.run_id
             self.running_cmd = cmd
-            self.log_lines = []
+            self.log_lines = [{
+                "type": "log",
+                "ts": int(time.time()),
+                "run_id": cur_id,
+                "line": cmd_banner,
+                "partial": False,
+            }]
+            self.live_line = None
 
         script = self.root_dir / "yigitzra1n.sh"
         argv = ["bash", str(script), cmd, *extra_args]
@@ -533,6 +605,10 @@ class BridgeState:
         env["TERM"] = "xterm-256color"
 
         master_fd, slave_fd = pty.openpty()
+        try:
+            fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
+        except OSError:
+            pass
         proc = subprocess.Popen(
             argv,
             cwd=str(self.root_dir),
@@ -549,16 +625,55 @@ class BridgeState:
             self.proc = proc
             self.master_fd = master_fd
 
-        self.broadcast("started", {"run_id": cur_id, "command": cmd, "args": extra_args})
+        self.broadcast("started", {"run_id": cur_id, "command": cmd, "args": extra_args, "banner": cmd_banner})
         t = threading.Thread(target=self._pump_pty, args=(cur_id, proc, master_fd, cmd), daemon=True)
         t.start()
         return True, "ok"
 
     def _pump_pty(self, run_id: int, proc: subprocess.Popen, master_fd: int, cmd: str) -> None:
-        buf = ""
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pending_esc = ""
+        cur_line = ""
+        pending_cr = False
+        last_live: str | None = None
+
+        def emit_live() -> None:
+            nonlocal last_live
+            if cur_line.strip() and cur_line != last_live:
+                last_live = cur_line
+                self.broadcast("log", {"run_id": run_id, "line": cur_line, "partial": True})
+
+        def process_text(raw_txt: str) -> None:
+            nonlocal pending_esc, cur_line, pending_cr, last_live
+            txt, pending_esc = _consume_ansi(raw_txt, pending_esc)
+            for ch in txt:
+                if ch == "\n":
+                    self.broadcast("log", {"run_id": run_id, "line": cur_line, "partial": False})
+                    cur_line = ""
+                    pending_cr = False
+                    last_live = None
+                elif ch == "\r":
+                    # Defer clearing cur_line until new content arrives so:
+                    # 1) CRLF split across read() chunks commits cur_line cleanly,
+                    # 2) CR never overwrites a previously committed line,
+                    # 3) trailing CR before EOF does not erase the last line.
+                    pending_cr = True
+                elif ch == "\x08":
+                    if pending_cr:
+                        cur_line = ""
+                        pending_cr = False
+                    elif cur_line:
+                        cur_line = cur_line[:-1]
+                elif ch == "\t" or ord(ch) >= 32:
+                    if pending_cr:
+                        cur_line = ""
+                        pending_cr = False
+                    cur_line += ch
+            emit_live()
+
         try:
             while True:
-                r, _, _ = select.select([master_fd], [], [], 0.2)
+                r, _, _ = select.select([master_fd], [], [], 0.1)
                 if not r:
                     if proc.poll() is not None:
                         break
@@ -571,20 +686,14 @@ class BridgeState:
                     raise
                 if not chunk:
                     break
-                txt = ANSI_RE.sub("", chunk.decode("utf-8", errors="replace"))
-                txt = txt.replace("\r\n", "\n")
-                for ch in txt:
-                    if ch == "\n":
-                        self.broadcast("log", {"run_id": run_id, "line": buf, "replace": False})
-                        buf = ""
-                    elif ch == "\r":
-                        if buf.strip():
-                            self.broadcast("log", {"run_id": run_id, "line": buf, "replace": True})
-                        buf = ""
-                    else:
-                        buf += ch
-            if buf.strip():
-                self.broadcast("log", {"run_id": run_id, "line": buf, "replace": False})
+                process_text(decoder.decode(chunk, final=False))
+            tail = decoder.decode(b"", final=True)
+            if tail:
+                process_text(tail)
+            if cur_line:
+                self.broadcast("log", {"run_id": run_id, "line": cur_line, "partial": False})
+                cur_line = ""
+                last_live = None
         finally:
             try:
                 os.close(master_fd)
@@ -760,10 +869,17 @@ def make_handler(state: BridgeState, ui_dir: Path):
                 q: queue.Queue = queue.Queue(maxsize=400)
                 with state.lock:
                     hist = list(state.log_lines[-200:])
+                    live = dict(state.live_line) if state.live_line else None
+                    cur_run_id = state.run_id
                     state.sse_clients.append(q)
                 try:
-                    for h in hist:
-                        self.wfile.write(f"data: {json.dumps(h)}\n\n".encode("utf-8"))
+                    sync_payload = {
+                        "type": "sync",
+                        "run_id": cur_run_id,
+                        "lines": [str(h.get("line", "")) for h in hist],
+                        "live": str(live.get("line", "")) if live is not None else None,
+                    }
+                    self.wfile.write(f"data: {json.dumps(sync_payload)}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     while True:
                         try:
